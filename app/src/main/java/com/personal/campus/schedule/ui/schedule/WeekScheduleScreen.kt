@@ -35,6 +35,7 @@ import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
@@ -92,6 +93,9 @@ fun WeekScheduleScreen(
     viewModel: WeekScheduleViewModel,
     highlightSessionId: Long? = null,
     onConsumeHighlight: () -> Unit = {},
+    syncBannerMessage: String? = null,
+    onDismissSyncBanner: () -> Unit = {},
+    onOpenSync: () -> Unit = {},
     onOpenImport: () -> Unit
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -192,8 +196,11 @@ fun WeekScheduleScreen(
                         modifier = Modifier.padding(end = 4.dp)
                     )
                 }
+                IconButton(onClick = onOpenSync) {
+                    Icon(Icons.Rounded.Sync, contentDescription = "同步课表")
+                }
                 IconButton(onClick = onOpenImport) {
-                    Icon(Icons.Rounded.FileUpload, contentDescription = "导入 Excel 课表")
+                    Icon(Icons.Rounded.FileUpload, contentDescription = "导入课表")
                 }
                 IconButton(
                     onClick = {
@@ -209,6 +216,29 @@ fun WeekScheduleScreen(
                 }
             }
         )
+
+        syncBannerMessage?.let { msg ->
+            Surface(
+                color = MaterialTheme.colorScheme.primaryContainer,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = msg,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(onClick = onDismissSyncBanner) {
+                        Text("知道了")
+                    }
+                }
+            }
+        }
 
         if (state.isLoading) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -385,22 +415,13 @@ fun WeekScheduleScreen(
                             textAlign = TextAlign.Center
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Button(onClick = onOpenImport) {
-                                Icon(Icons.Rounded.FileUpload, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Button(onClick = onOpenSync) {
+                                Icon(Icons.Rounded.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("导入 Excel")
+                                Text("同步课表")
                             }
-                            OutlinedButton(
-                                onClick = {
-                                    editorRequest = EditorRequest(
-                                        editingItem = null,
-                                        dayOfWeek = state.today.dayOfWeek.value,
-                                        startSection = 1,
-                                        endSection = 2
-                                    )
-                                }
-                            ) {
-                                Text("手动添加")
+                            OutlinedButton(onClick = onOpenImport) {
+                                Text("导入 Excel")
                             }
                         }
                     }

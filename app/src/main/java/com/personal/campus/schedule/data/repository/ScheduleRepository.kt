@@ -355,13 +355,35 @@ class ScheduleRepository(
         semesterId: Long,
         preview: ImportPreviewResult,
         mode: ImportMode,
-        applyDetectedSemesterMeta: Boolean
+        applyDetectedSemesterMeta: Boolean,
+        confirmedStartDateIso: String? = null
     ): ImportCommitSummary = database.withTransaction {
         val semester = dao.getActiveSemester()
-        if (applyDetectedSemesterMeta && semester != null && semester.id == semesterId) {
-            val newName = preview.detectedSemesterName ?: semester.name
-            val newTotalWeeks = maxOf(semester.totalWeeks, preview.detectedMaxWeek).coerceAtMost(30)
-            dao.updateSemester(semester.copy(name = newName, totalWeeks = newTotalWeeks))
+        if (semester != null && semester.id == semesterId) {
+            val newName = if (applyDetectedSemesterMeta) {
+                preview.detectedSemesterName ?: semester.name
+            } else {
+                semester.name
+            }
+            val newTotalWeeks = if (applyDetectedSemesterMeta) {
+                maxOf(semester.totalWeeks, preview.detectedMaxWeek).coerceAtMost(30)
+            } else {
+                semester.totalWeeks
+            }
+            val newStartDate = confirmedStartDateIso
+                ?.let { DateTimeUtils.parseDate(it) }
+                ?.let { DateTimeUtils.formatDate(DateTimeUtils.mondayOf(it)) }
+                ?: semester.startDate
+
+            if (newName != semester.name || newTotalWeeks != semester.totalWeeks || newStartDate != semester.startDate) {
+                dao.updateSemester(
+                    semester.copy(
+                        name = newName,
+                        startDate = newStartDate,
+                        totalWeeks = newTotalWeeks
+                    )
+                )
+            }
         }
 
         if (mode == ImportMode.REPLACE_IMPORTED_KEEP_MANUAL) {

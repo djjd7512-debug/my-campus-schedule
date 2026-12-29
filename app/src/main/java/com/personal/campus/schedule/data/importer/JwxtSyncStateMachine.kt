@@ -1,0 +1,567 @@
+package com.personal.campus.schedule.data.importer
+
+import com.personal.campus.schedule.data.local.entity.CourseEntity
+import com.personal.campus.schedule.data.local.entity.CourseOverrideEntity
+import com.personal.campus.schedule.data.local.entity.CourseSessionEntity
+import com.personal.campus.schedule.data.local.entity.SessionSource
+import com.personal.campus.schedule.domain.model.ImportCourseCandidate
+import com.personal.campus.schedule.domain.model.ImportPreviewResult
+import com.personal.campus.schedule.util.WeekMaskUtils
+import java.time.LocalDate
+import java.util.Locale
+
+enum class JwxtPageCategory {
+    AUTH_LOGIN,
+    GATEWAY,
+    PORTAL_HOME,
+    JWXT_APP,
+    OTHER
+}
+
+enum class SyncStage {
+    CHECKING_SESSION,
+    AWAITING_USER_AUTH,
+    VERIFYING_JWXT_SESSION,
+    LOCATING_SCHEDULE,
+    EXPORTING_EXCEL,
+    FALLBACK_API_SYNC,
+    PARSING,
+    MANUAL_ASSIST
+}
+
+data class JwxtCalendarInfo(
+    val startDateIso: String?,
+    val totalWeeks: Int,
+    val periods: List<Pair<String, String>>
+)
+
+data class JwxtQueryKbMetadata(
+    val xnxq: String,
+    val xhid: String,
+    val xqdm: String,
+    val discoveredExportUrls: List<String>
+)
+
+data class SyncConfirmationDecision(
+    val requiresConfirmation: Boolean,
+    val reasons: List<String>,
+    val addedCount: Int,
+    val unchangedCount: Int,
+    val manualConflictCount: Int,
+    val userOverrideCount: Int
+)
+
+/**
+ * Pure-Kotlin state classification, official JWXT response parsers, and confirmation
+ * policy for semi-automatic schedule sync. Zero Android runtime dependencies so every
+ * piece is 100% JVM unit-testable.
+ */
+object JwxtSyncStateMachine {
+
+    const val JWXT_SESSION_CHECK_URL = "https://tls.ccsut.cn/admin/api/getXlzc"
+    const val JWXT_QUERY_KB_URL = "https://tls.ccsut.cn/admin/pkgl/xskb/queryKbForXsd"
+    const val JWXT_ZCLIST_API_PREFIX = "https://tls.ccsut.cn/admin/api/getZclistByXnxq"
+    const val JWXT_SCHEDULE_API_PREFIX = "https://tls.ccsut.cn/admin/pkgl/xskb/sdpkkbList"
+
+    /**
+     * Classifies a WebView URL so the sync controller knows whether the user is still
+     * authenticating vs ready for verified JWXT session probing.
+     * Note: Leaving AUTH_LOGIN NEVER counts as authenticated on its own; we ALWAYS require
+     * a verified `ret == 0` response from [JWXT_SESSION_CHECK_URL].
+     */
+    fun classifyUrl(url: String?): JwxtPageCategory {
+        if (url.isNullOrBlank()) return JwxtPageCategory.OTHER
+        val lower = url.trim().lowercase(Locale.ROOT)
+        val host = JwxtOnlineImportConfig.extractDisplayHost(lower)
+
+        return when {
+            host == "auth.ccsut.cn" ||
+                lower.contains("/cas/login") ||
+                lower.contains("/backstage/cas") -> JwxtPageCategory.AUTH_LOGIN
+
+            host == "zts.ccsut.cn" -> JwxtPageCategory.GATEWAY
+
+            host == "ehall.ccsut.cn" -> {
+                if (lower.contains("/login") || lower.contains("cas/login")) {
+                    JwxtPageCategory.AUTH_LOGIN
+                } else {
+                    JwxtPageCategory.PORTAL_HOME
+                }
+            }
+
+            host == "tls.ccsut.cn" -> {
+                if (lower.contains("/login") && !lower.contains("caslogin")) {
+                    JwxtPageCategory.AUTH_LOGIN
+                } else {
+                    JwxtPageCategory.JWXT_APP
+                }
+            }
+
+            else -> JwxtPageCategory.OTHER
+        }
+    }
+
+    /**
+     * Verifies `GET /admin/api/getXlzc` JSON response from `tls.ccsut.cn`.
+     * Returns true ONLY when the response is JSON containing `"ret": 0`.
+     */
+    fun isSessionValidFromGetXlzc(responseBody: String?): Boolean {
+        if (responseBody.isNullOrBlank()) return false
+        val trimmed = responseBody.trim()
+        if (!trimmed.startsWith("{")) return false
+        return Regex(""""ret"\s*:\s*0\b""").containsMatchIn(trimmed)
+    }
+
+    /**
+     * Infers the current academic semester code (e.g. "2026-2027-1") from a calendar date.
+     */
+    fun inferCurrentXnxq(today: LocalDate = LocalDate.now()): String {
+        val year = today.year
+        return when {
+            today.monthValue >= 8 -> "$year-${year + 1}-1"
+            today.monthValue == 1 -> "${year - 1}-$year-1"
+            else -> "${year - 1}-$year-2"
+        }
+    }
+
+    fun formatXnxqToSemesterName(xnxq: String?): String? {
+        if (xnxq.isNullOrBlank()) return null
+        val match = Regex("""^(\d{4}-\d{4})-([12])$""").find(xnxq.trim()) ?: return xnxq.trim()
+        return "${match.groupValues[1]}学年第${match.groupValues[2]}学期"
+    }
+
+    /**
+     * Extracts `xnxq`, `xhid`, `xqdm` hidden form inputs and any official Excel export URLs
+     * present in the authenticated `queryKbForXsd` HTML response.
+     */
+    fun extractQueryKbMetadata(html: String): JwxtQueryKbMetadata? {
+        if (html.isBlank()) return null
+        val xhid = extractInputValue(html, "xhid") ?: return null
+        val xnxq = extractInputValue(html, "xnxq") ?: return null
+        val xqdm = extractInputValue(html, "xqdm").orEmpty().ifBlank { "01" }
+
+        val exportUrls = LinkedHashSet<String>()
+        val urlRegex = Regex(
+            """['"]((?:/admin)?/[^'"\s]*(?:export|dc|excel|xskb)[^'"\s]*)['"]""",
+            RegexOption.IGNORE_CASE
+        )
+        for (m in urlRegex.findAll(html)) {
+            val candidate = m.groupValues[1].trim()
+            if (candidate.contains("export", ignoreCase = true) ||
+                candidate.contains("excel", ignoreCase = true) ||
+                candidate.contains("dckb", ignoreCase = true) ||
+                candidate.contains("kbdc", ignoreCase = true)
+            ) {
+                val full = if (candidate.startsWith("http", ignoreCase = true)) {
+                    candidate
+                } else {
+                    "https://tls.ccsut.cn${if (candidate.startsWith("/")) candidate else "/$candidate"}"
+                }
+                exportUrls.add(full)
+            }
+        }
+
+        return JwxtQueryKbMetadata(
+            xnxq = xnxq,
+            xhid = xhid,
+            xqdm = xqdm,
+            discoveredExportUrls = exportUrls.toList()
+        )
+    }
+
+    private fun extractInputValue(html: String, idOrName: String): String? {
+        val byId = Regex(
+            """id\s*=\s*["']$idOrName["'][^>]*value\s*=\s*["']([^"']*)["']""",
+            RegexOption.IGNORE_CASE
+        ).find(html)?.groupValues?.get(1)?.trim()
+        if (!byId.isNullOrEmpty()) return byId
+
+        val valueBeforeId = Regex(
+            """value\s*=\s*["']([^"']*)["'][^>]*id\s*=\s*["']$idOrName["']""",
+            RegexOption.IGNORE_CASE
+        ).find(html)?.groupValues?.get(1)?.trim()
+        if (!valueBeforeId.isNullOrEmpty()) return valueBeforeId
+
+        val byName = Regex(
+            """name\s*=\s*["']$idOrName["'][^>]*value\s*=\s*["']([^"']*)["']""",
+            RegexOption.IGNORE_CASE
+        ).find(html)?.groupValues?.get(1)?.trim()
+        return byName?.takeIf { it.isNotEmpty() }
+    }
+
+    /**
+     * Parses `GET /admin/api/getZclistByXnxq` response to retrieve official semester start date
+     * (`minrq`), week count, and time slot periods (`jcsjszList`).
+     */
+    fun parseZclistResponse(json: String): JwxtCalendarInfo? {
+        if (json.isBlank() || !isSessionValidFromGetXlzc(json)) return null
+
+        val minrqMatches = Regex(""""minrq"\s*:\s*"(\d{4}-\d{2}-\d{2})[^"]*"""")
+            .findAll(json)
+            .map { it.groupValues[1] }
+            .toList()
+        val startDate = minrqMatches.firstOrNull()
+        val totalWeeks = minrqMatches.size.takeIf { it > 0 } ?: 20
+
+        val periods = ArrayList<Pair<String, String>>()
+        val periodRegex = Regex(
+            """"kssj"\s*:\s*"(\d{1,2}:\d{2})"[^}]*?"jssj"\s*:\s*"(\d{1,2}:\d{2})""""
+        )
+        for (m in periodRegex.findAll(json)) {
+            periods.add(padTime(m.groupValues[1]) to padTime(m.groupValues[2]))
+        }
+
+        return JwxtCalendarInfo(
+            startDateIso = startDate,
+            totalWeeks = totalWeeks.coerceIn(1, 30),
+            periods = periods
+        )
+    }
+
+    /**
+     * Fallback parser for official `GET /admin/pkgl/xskb/sdpkkbList` JSON response
+     * when the school page's Excel export button cannot be auto-triggered.
+     * Produces the exact same [ImportPreviewResult] model as Excel import, merging
+     * consecutive sections cleanly.
+     */
+    fun parseSdpkkbListJson(
+        json: String,
+        xnxq: String?,
+        fileNameLabel: String = "教务系统在线同步"
+    ): ImportPreviewResult {
+        if (!isSessionValidFromGetXlzc(json)) {
+            throw SessionExpiredException("教务课表接口返回未授权状态，请重新登录")
+        }
+
+        val dataArrayBody = extractJsonArrayContent(json, "data")
+            ?: return ImportPreviewResult(
+                fileName = fileNameLabel,
+                detectedSemesterName = formatXnxqToSemesterName(xnxq),
+                detectedMaxWeek = 20,
+                sheetRemark = null,
+                candidates = emptyList(),
+                warnings = listOf("教务系统返回的个人课表为空")
+            )
+
+        val objects = splitTopLevelJsonObjects(dataArrayBody)
+        data class RawApiEntry(
+            val name: String,
+            val teacher: String,
+            val location: String,
+            val dayOfWeek: Int,
+            val section: Int,
+            val weekMask: Long,
+            val weekRaw: String
+        )
+
+        val rawEntries = ArrayList<RawApiEntry>()
+        for (obj in objects) {
+            val zcstr = extractJsonStringField(obj, "zcstr").orEmpty().trim()
+            if (zcstr.isEmpty()) continue
+            val weeks = zcstr.split(",")
+                .mapNotNull { it.trim().toIntOrNull() }
+                .filter { it in 1..WeekMaskUtils.MAX_WEEK }
+            val mask = WeekMaskUtils.fromWeeks(weeks)
+            if (mask == 0L) continue
+
+            val name = stripHtml(extractJsonStringField(obj, "kcmc").orEmpty()).ifBlank { "未命名课程" }
+            val teacher = stripHtml(extractJsonStringField(obj, "tmc").orEmpty())
+            val room = stripHtml(extractJsonStringField(obj, "croommc").orEmpty())
+            val day = (extractJsonIntField(obj, "xingqi") ?: 1).coerceIn(1, 7)
+            val section = (extractJsonIntField(obj, "djc") ?: 1).coerceIn(1, 20)
+
+            rawEntries.add(
+                RawApiEntry(
+                    name = name,
+                    teacher = teacher,
+                    location = room,
+                    dayOfWeek = day,
+                    section = section,
+                    weekMask = mask,
+                    weekRaw = WeekMaskUtils.format(mask)
+                )
+            )
+        }
+
+        // Merge consecutive sections identically to Excel parser
+        data class Key(
+            val name: String,
+            val teacher: String,
+            val location: String,
+            val dayOfWeek: Int,
+            val weekMask: Long
+        )
+        val grouped = LinkedHashMap<Key, MutableList<Int>>()
+        for (e in rawEntries) {
+            grouped.getOrPut(Key(e.name, e.teacher, e.location, e.dayOfWeek, e.weekMask)) { ArrayList() }
+                .add(e.section)
+        }
+
+        val candidates = ArrayList<ImportCourseCandidate>()
+        for ((k, secList) in grouped) {
+            val sorted = secList.distinct().sorted()
+            var start = sorted[0]
+            var prev = sorted[0]
+            for (i in 1 until sorted.size) {
+                val curr = sorted[i]
+                if (curr == prev + 1) {
+                    prev = curr
+                } else {
+                    candidates.add(
+                        ImportCourseCandidate(
+                            name = k.name,
+                            teacher = k.teacher,
+                            location = k.location,
+                            dayOfWeek = k.dayOfWeek,
+                            startSection = start,
+                            endSection = prev,
+                            weekMask = k.weekMask,
+                            weekExpressionRaw = WeekMaskUtils.format(k.weekMask)
+                        )
+                    )
+                    start = curr
+                    prev = curr
+                }
+            }
+            candidates.add(
+                ImportCourseCandidate(
+                    name = k.name,
+                    teacher = k.teacher,
+                    location = k.location,
+                    dayOfWeek = k.dayOfWeek,
+                    startSection = start,
+                    endSection = prev,
+                    weekMask = k.weekMask,
+                    weekExpressionRaw = WeekMaskUtils.format(k.weekMask)
+                )
+            )
+        }
+
+        val sortedCandidates = candidates.sortedWith(
+            compareBy<ImportCourseCandidate> { it.dayOfWeek }
+                .thenBy { it.startSection }
+                .thenBy { it.name }
+                .thenBy { WeekMaskUtils.toWeekList(it.weekMask).firstOrNull() ?: 0 }
+        )
+
+        val maxWeek = sortedCandidates
+            .maxOfOrNull { WeekMaskUtils.maxWeekIn(it.weekMask) }
+            ?.coerceAtLeast(16)
+            ?: 20
+
+        return ImportPreviewResult(
+            fileName = fileNameLabel,
+            detectedSemesterName = formatXnxqToSemesterName(xnxq),
+            detectedMaxWeek = maxWeek,
+            sheetRemark = null,
+            candidates = sortedCandidates,
+            warnings = if (sortedCandidates.isEmpty()) listOf("未在教务课表接口中解析到课程记录") else emptyList()
+        )
+    }
+
+    /**
+     * Evaluates whether a sync result requires explicit user confirmation before writing:
+     * - First sync (no previously imported sessions in active semester) -> require confirmation
+     * - Any existing user overrides on imported sessions -> require confirmation
+     * - Any incoming course overlaps in week+day+section with a MANUAL course -> require confirmation
+     * - Any parse warnings -> require confirmation
+     * Otherwise (subsequent conflict-free sync with no local overrides), safe to auto-apply
+     * non-destructively while reporting a clear summary.
+     */
+    fun evaluateSyncConfirmation(
+        preview: ImportPreviewResult,
+        existingCourses: List<CourseEntity>,
+        existingSessions: List<CourseSessionEntity>,
+        existingOverrides: List<CourseOverrideEntity>
+    ): SyncConfirmationDecision {
+        val reasons = ArrayList<String>()
+        val courseMap = existingCourses.associateBy { it.id }
+
+        val importedSessions = existingSessions.filter { it.source == SessionSource.IMPORTED }
+        val manualSessions = existingSessions.filter { it.source == SessionSource.MANUAL }
+
+        val existingKeys = existingSessions.mapNotNull { s ->
+            val c = courseMap[s.courseId] ?: return@mapNotNull null
+            ImportCourseCandidate(
+                name = c.name,
+                teacher = c.teacher,
+                location = s.location,
+                dayOfWeek = s.dayOfWeek,
+                startSection = s.startSection,
+                endSection = s.endSection,
+                weekMask = s.weekMask,
+                weekExpressionRaw = ""
+            ).semanticKey()
+        }.toSet()
+
+        val newCandidates = preview.candidates.filter { it.semanticKey() !in existingKeys }
+        val unchangedCount = preview.candidates.size - newCandidates.size
+
+        if (importedSessions.isEmpty()) {
+            reasons.add("首次同步课表，请确认课程内容、开学日期与导入策略")
+        }
+
+        if (existingOverrides.isNotEmpty()) {
+            reasons.add("本地存在 ${existingOverrides.size} 条手动调课/修改记录，请确认导入策略以避免覆盖")
+        }
+
+        // Check time overlap between new imported candidates and existing manual courses
+        var manualConflictCount = 0
+        for (cand in newCandidates) {
+            val conflictsManual = manualSessions.any { m ->
+                m.dayOfWeek == cand.dayOfWeek &&
+                    m.startSection <= cand.endSection &&
+                    m.endSection >= cand.startSection &&
+                    (m.weekMask and cand.weekMask) != 0L
+            }
+            if (conflictsManual) manualConflictCount++
+        }
+        if (manualConflictCount > 0) {
+            reasons.add("有 $manualConflictCount 条新同步课程与你手动添加的课程时间重叠，请确认")
+        }
+
+        if (preview.warnings.isNotEmpty()) {
+            reasons.add("解析过程产生 ${preview.warnings.size} 条提示信息，请核对")
+        }
+
+        return SyncConfirmationDecision(
+            requiresConfirmation = reasons.isNotEmpty(),
+            reasons = reasons,
+            addedCount = newCandidates.size,
+            unchangedCount = unchangedCount,
+            manualConflictCount = manualConflictCount,
+            userOverrideCount = existingOverrides.size
+        )
+    }
+
+    private fun padTime(raw: String): String {
+        val parts = raw.split(":")
+        if (parts.size != 2) return raw
+        val h = parts[0].padStart(2, '0')
+        val m = parts[1].padStart(2, '0')
+        return "$h:$m"
+    }
+
+    private fun stripHtml(raw: String): String = raw
+        .replace(Regex("<[^>]*>"), "")
+        .replace("&nbsp;", " ")
+        .replace("&amp;", "&")
+        .replace("\\n", " ")
+        .trim()
+
+    private fun extractJsonArrayContent(json: String, fieldName: String): String? {
+        val keyRegex = Regex(""""$fieldName"\s*:\s*\[""")
+        val match = keyRegex.find(json) ?: return null
+        val startIdx = match.range.last // points at '['
+        var depth = 0
+        var inStr = false
+        var escaped = false
+        for (i in startIdx until json.length) {
+            val ch = json[i]
+            if (inStr) {
+                if (escaped) {
+                    escaped = false
+                } else if (ch == '\\') {
+                    escaped = true
+                } else if (ch == '"') {
+                    inStr = false
+                }
+            } else {
+                when (ch) {
+                    '"' -> inStr = true
+                    '[' -> depth++
+                    ']' -> {
+                        depth--
+                        if (depth == 0) {
+                            return json.substring(startIdx + 1, i)
+                        }
+                    }
+                }
+            }
+        }
+        return null
+    }
+
+    private fun splitTopLevelJsonObjects(arrayInner: String): List<String> {
+        val result = ArrayList<String>()
+        var depth = 0
+        var start = -1
+        var inStr = false
+        var escaped = false
+        for (i in arrayInner.indices) {
+            val ch = arrayInner[i]
+            if (inStr) {
+                if (escaped) {
+                    escaped = false
+                } else if (ch == '\\') {
+                    escaped = true
+                } else if (ch == '"') {
+                    inStr = false
+                }
+            } else {
+                when (ch) {
+                    '"' -> inStr = true
+                    '{' -> {
+                        if (depth == 0) start = i
+                        depth++
+                    }
+                    '}' -> {
+                        depth--
+                        if (depth == 0 && start >= 0) {
+                            result.add(arrayInner.substring(start, i + 1))
+                            start = -1
+                        }
+                    }
+                }
+            }
+        }
+        return result
+    }
+
+    private fun extractJsonStringField(obj: String, key: String): String? {
+        val regex = Regex(""""$key"\s*:\s*"((?:\\.|[^"\\])*)"""")
+        val raw = regex.find(obj)?.groupValues?.get(1) ?: return null
+        return unescapeJsonString(raw)
+    }
+
+    private fun extractJsonIntField(obj: String, key: String): Int? {
+        val numRegex = Regex(""""$key"\s*:\s*"?(-?\d+)"?""")
+        return numRegex.find(obj)?.groupValues?.get(1)?.toIntOrNull()
+    }
+
+    private fun unescapeJsonString(raw: String): String = buildString(raw.length) {
+        var i = 0
+        while (i < raw.length) {
+            val ch = raw[i]
+            if (ch == '\\' && i + 1 < raw.length) {
+                when (val next = raw[i + 1]) {
+                    '"' -> { append('"'); i += 2 }
+                    '\\' -> { append('\\'); i += 2 }
+                    '/' -> { append('/'); i += 2 }
+                    'n' -> { append('\n'); i += 2 }
+                    'r' -> { append('\r'); i += 2 }
+                    't' -> { append('\t'); i += 2 }
+                    'u' -> {
+                        if (i + 5 < raw.length) {
+                            val code = raw.substring(i + 2, i + 6).toIntOrNull(16)
+                            if (code != null) {
+                                append(code.toChar())
+                                i += 6
+                            } else {
+                                append(ch)
+                                i++
+                            }
+                        } else {
+                            append(ch)
+                            i++
+                        }
+                    }
+                    else -> { append(next); i += 2 }
+                }
+            } else {
+                append(ch)
+                i++
+            }
+        }
+    }
+}

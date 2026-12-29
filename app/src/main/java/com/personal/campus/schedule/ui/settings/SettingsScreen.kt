@@ -16,6 +16,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.FileUpload
+import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material3.AlertDialog
@@ -58,7 +59,8 @@ import java.time.LocalDate
 @Composable
 fun SettingsScreen(
     viewModel: SettingsViewModel,
-    onOpenImport: () -> Unit
+    onOpenImport: () -> Unit,
+    onOpenJwxtOnlineImport: () -> Unit
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -126,21 +128,30 @@ fun SettingsScreen(
                 }
             }
 
-            // 2. Excel Import
+            // 2. Schedule Import (Online JWXT + Permanent Local Excel Backup)
             SettingsSectionCard(title = "课表数据") {
                 Text(
-                    text = "从本地导入长沙工业学院教务系统导出的个人课表（支持 .xlsx 与 .xls）。所有课表均离线保存在本机 Room 数据库。",
+                    text = "支持在内置浏览器中主动登录教务系统导出课表，或离线导入本地 .xlsx / .xls 文件。日常使用完全离线，不保存账号密码。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Spacer(modifier = Modifier.height(10.dp))
                 Button(
+                    onClick = onOpenJwxtOnlineImport,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Rounded.Language, contentDescription = null)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("从教务系统在线导入")
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                OutlinedButton(
                     onClick = onOpenImport,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Icon(Icons.Rounded.FileUpload, contentDescription = null)
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("导入 Excel 课表")
+                    Text("导入本地 Excel 课表（备用）")
                 }
             }
 
@@ -194,8 +205,8 @@ fun SettingsScreen(
             // 4. About
             SettingsSectionCard(title = "关于") {
                 SettingsInfoRow("应用名称", "我的课表")
-                SettingsInfoRow("版本", "v${BuildConfig.VERSION_NAME} (Offline V1.0)")
-                SettingsInfoRow("数据隐私", "纯离线本地存储 · 零联网 · 无需账号")
+                SettingsInfoRow("版本", "v${BuildConfig.VERSION_NAME} (V1.1)")
+                SettingsInfoRow("数据隐私", "本地 Room 离线存储 · 仅在线导入按需联网 · 不记录凭据")
             }
 
             Spacer(modifier = Modifier.height(16.dp))

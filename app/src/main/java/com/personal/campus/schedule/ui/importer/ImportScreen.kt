@@ -1,5 +1,6 @@
 package com.personal.campus.schedule.ui.importer
 
+import android.app.DatePickerDialog
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -21,10 +22,12 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -40,12 +43,14 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -53,15 +58,18 @@ import com.personal.campus.schedule.domain.model.ImportCourseCandidate
 import com.personal.campus.schedule.domain.model.ImportMode
 import com.personal.campus.schedule.util.DateTimeUtils
 import com.personal.campus.schedule.util.WeekMaskUtils
+import java.time.LocalDate
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ImportScreen(
     viewModel: ImportViewModel,
     onBack: () -> Unit,
-    onImportCompleted: () -> Unit
+    onOpenJwxtOnlineImport: () -> Unit,
+    onImportCompleted: (summaryText: String) -> Unit
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
 
     val openDocLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -73,7 +81,7 @@ fun ImportScreen(
 
     Column(modifier = Modifier.fillMaxSize()) {
         TopAppBar(
-            title = { Text("导入 Excel 课表", fontWeight = FontWeight.SemiBold) },
+            title = { Text("导入课表", fontWeight = FontWeight.SemiBold) },
             navigationIcon = {
                 IconButton(onClick = onBack) {
                     Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")
@@ -105,13 +113,60 @@ fun ImportScreen(
                     .padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
+                // Primary V1.1 Online JWXT Import Card
+                Card(
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f))
+                ) {
+                    Column(
+                        modifier = Modifier.padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                Icons.Rounded.Language,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "从长沙工业学院教务系统在线导入",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Text(
+                            text = "• 打开官方融合门户（ehall.ccsut.cn），由您本人完成身份验证后进入教务系统「我的课表」。\n" +
+                                "• 点击页面官方「导出」按钮下载 Excel，应用自动解析并进入预览确认。\n" +
+                                "• 不记录密码/验证码，不绕过认证，临时下载文件处理完毕后自动清理。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Button(
+                            onClick = {
+                                viewModel.clearError()
+                                onOpenJwxtOnlineImport()
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Icon(Icons.Rounded.Language, contentDescription = null)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("同步课表（教务在线）")
+                        }
+                    }
+                }
+
+                // Permanent Backup: Local Excel Import Card
                 Card(
                     shape = RoundedCornerShape(16.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
                 ) {
                     Column(
                         modifier = Modifier.padding(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(
@@ -121,18 +176,36 @@ fun ImportScreen(
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = "长沙工业学院教务课表 Excel 导入说明",
+                                text = "本地 Excel 文件导入（永久离线备用）",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.SemiBold
                             )
                         }
                         Text(
-                            text = "• 通过系统文件选择器读取本地 .xlsx 或 .xls 课表文件，无需额外存储权限。\n" +
-                                "• 自动识别合并单元格、单格多门课程、连续节次及单双周/不连续周次。\n" +
-                                "• 导入前会展示完整预览与重复检测，不会静默覆盖现有课表。",
+                            text = "• 通过系统文件选择器读取已保存的 .xlsx 或 .xls 课表文件，无需联网与存储权限。\n" +
+                                "• 支持合并单元格、单格多课、连续节次及单双周/不连续周次识别。",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        OutlinedButton(
+                            onClick = {
+                                openDocLauncher.launch(
+                                    arrayOf(
+                                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                        "application/vnd.ms-excel",
+                                        "*/*"
+                                    )
+                                )
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(46.dp),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Icon(Icons.Rounded.FileUpload, contentDescription = null)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("选择本地 Excel 文件 (.xlsx / .xls)")
+                        }
                     }
                 }
 
@@ -185,29 +258,9 @@ fun ImportScreen(
                         }
                     }
                 }
-
-                Button(
-                    onClick = {
-                        openDocLauncher.launch(
-                            arrayOf(
-                                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                                "application/vnd.ms-excel",
-                                "*/*"
-                            )
-                        )
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(50.dp),
-                    shape = RoundedCornerShape(14.dp)
-                ) {
-                    Icon(Icons.Rounded.FileUpload, contentDescription = null)
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("选择 Excel 文件 (.xlsx / .xls)")
-                }
             }
         } else {
-            // Preview mode
+            // Unified Preview & Confirmation mode (for both Online JWXT and Local Excel)
             LazyColumn(
                 modifier = Modifier.weight(1f),
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
@@ -253,6 +306,35 @@ fun ImportScreen(
                     }
                 }
 
+                state.confirmationDecision?.takeIf { it.reasons.isNotEmpty() }?.let { decision ->
+                    item(key = "sync-confirm-reasons") {
+                        Surface(
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = "同步确认提示",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                                )
+                                decision.reasons.forEach { r ->
+                                    Text(
+                                        text = "• $r",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
                 if (preview.warnings.isNotEmpty()) {
                     item(key = "warnings") {
                         Surface(
@@ -290,6 +372,7 @@ fun ImportScreen(
                     }
                 }
 
+                // Step 7: Confirm semester start date & import strategy
                 item(key = "options") {
                     Card(
                         shape = RoundedCornerShape(14.dp),
@@ -325,8 +408,54 @@ fun ImportScreen(
                                     }
                                 }
                             }
+
+                            HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+
+                            // Confirm semester first-week Monday directly in preview
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "学期起始日期（第一周周一）",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        text = state.confirmedStartDateIso.ifBlank { "未设置" },
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                                TextButton(
+                                    onClick = {
+                                        val parsed = DateTimeUtils.parseDate(state.confirmedStartDateIso)
+                                            ?: LocalDate.now()
+                                        DatePickerDialog(
+                                            context,
+                                            { _, year, month, day ->
+                                                val picked = LocalDate.of(year, month + 1, day)
+                                                viewModel.setConfirmedStartDate(DateTimeUtils.formatDate(picked))
+                                            },
+                                            parsed.year,
+                                            parsed.monthValue - 1,
+                                            parsed.dayOfMonth
+                                        ).show()
+                                    }
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.CalendarMonth,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("修改日期")
+                                }
+                            }
+
                             if (preview.detectedSemesterName != null) {
-                                HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()

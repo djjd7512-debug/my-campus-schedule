@@ -6,10 +6,16 @@ import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.personal.campus.schedule.ScheduleApplication
+import com.personal.campus.schedule.data.importer.JwxtExcelDownloader
+import com.personal.campus.schedule.data.importer.JwxtSyncStateMachine
 import com.personal.campus.schedule.data.importer.ScheduleImporter
+import com.personal.campus.schedule.data.importer.SessionExpiredException
+import com.personal.campus.schedule.data.importer.SyncConfirmationDecision
+import com.personal.campus.schedule.data.importer.SyncDiagnosticLog
 import com.personal.campus.schedule.data.repository.ImportCommitSummary
 import com.personal.campus.schedule.domain.model.ImportMode
 import com.personal.campus.schedule.domain.model.ImportPreviewResult
+import com.personal.campus.schedule.util.DateTimeUtils
 import com.personal.campus.schedule.widget.WidgetUpdateHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -23,10 +29,14 @@ data class ImportUiState(
     val isParsing: Boolean = false,
     val isCommitting: Boolean = false,
     val preview: ImportPreviewResult? = null,
+    val confirmationDecision: SyncConfirmationDecision? = null,
     val importMode: ImportMode = ImportMode.MERGE_SKIP_DUPLICATES,
     val applyDetectedSemesterMeta: Boolean = true,
+    val confirmedStartDateIso: String = "",
     val errorMessage: String? = null,
-    val commitSummary: ImportCommitSummary? = null
+    val requiresRelogin: Boolean = false,
+    val commitSummary: ImportCommitSummary? = null,
+    val autoSyncCompletedMessage: String? = null
 )
 
 class ImportViewModel(application: Application) : AndroidViewModel(application) {
@@ -34,8 +44,49 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
     private val app = application as ScheduleApplication
     private val repository = app.repository
 
+    val diagnosticLog = SyncDiagnosticLog()
+
     private val _uiState = MutableStateFlow(ImportUiState())
     val uiState: StateFlow<ImportUiState> = _uiState.asStateFlow()
+
+    init {
+        viewModelScope.launch {
+            val semester = repository.ensureInitialized()
+            _uiState.update {
+                if (it.confirmedStartDateIso.isBlank()) {
+                    it.copy(confirmedStartDateIso = semester.startDate)
+                } else {
+                    it
+                }
+            }
+        }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        JwxtExcelDownloader.cleanupTempDir(app.cacheDir)
+    }
+
+    fun startNewSyncDiagnostics() {
+        diagnosticLog.clear()
+        diagnosticLog.record("SYNC", "开始新的教务在线同步诊断会话")
+        _uiState.update {
+            it.copy(
+                errorMessage = null,
+                requiresRelogin = false,
+                autoSyncCompletedMessage = null,
+                confirmationDecision = null
+            )
+        }
+    }
+
+    fun logDiag(category: String, message: String) {
+        diagnosticLog.record(category, message)
+    }
+
+    fun logUrlDiag(category: String, action: String, url: String?, extra: String = "") {
+        diagnosticLog.recordUrlEvent(category, action, url, extra)
+    }
 
     fun parseUri(uri: Uri) {
         viewModelScope.launch {
@@ -43,7 +94,9 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
                 it.copy(
                     isParsing = true,
                     errorMessage = null,
+                    requiresRelogin = false,
                     preview = null,
+                    confirmationDecision = null,
                     commitSummary = null
                 )
             }
@@ -60,6 +113,7 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
                     it.copy(
                         isParsing = false,
                         preview = annotated,
+                        confirmedStartDateIso = semester.startDate,
                         errorMessage = if (annotated.candidates.isEmpty() && annotated.warnings.isNotEmpty()) {
                             annotated.warnings.first()
                         } else {
@@ -79,6 +133,228 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun handleOnlineExcelHttp(
+        url: String,
+        cookieProvider: (String) -> String?,
+        userAgent: String?,
+        referer: String?,
+        contentDisposition: String?,
+        mimeType: String?,
+        allowAutoCommit: Boolean
+    ) {
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isParsing = true,
+                    errorMessage = null,
+                    requiresRelogin = false,
+                    preview = null,
+                    confirmationDecision = null
+                )
+            }
+            try {
+                val rawPreview = withContext(Dispatchers.IO) {
+                    JwxtExcelDownloader.downloadAndParseFromHttp(
+                        url = url,
+                        cookieProvider = cookieProvider,
+                        userAgent = userAgent,
+                        referer = referer,
+                        contentDisposition = contentDisposition,
+                        mimeType = mimeType,
+                        cacheDir = app.cacheDir
+                    )
+                }
+                diagnosticLog.record("PARSE", "HTTP 下载 Excel 解析完成：${rawPreview.candidates.size} 条，warnings=${rawPreview.warnings.size}")
+                finalizeOnlineParsedPreview(rawPreview, detectedStartDate = null, allowAutoCommit = allowAutoCommit)
+            } catch (e: SessionExpiredException) {
+                diagnosticLog.record("AUTH", "下载检测到会话过期：${e.message}")
+                _uiState.update {
+                    it.copy(
+                        isParsing = false,
+                        preview = null,
+                        requiresRelogin = true,
+                        errorMessage = e.message ?: "登录已过期，请重新登录"
+                    )
+                }
+            } catch (t: Throwable) {
+                diagnosticLog.record("ERR", "HTTP 下载解析异常：${t.message}")
+                _uiState.update {
+                    it.copy(
+                        isParsing = false,
+                        preview = null,
+                        errorMessage = "下载或解析失败（现有课表未受影响）：${t.message ?: "未知错误"}"
+                    )
+                }
+            }
+        }
+    }
+
+    fun handleOnlineExcelBlob(
+        dataUrl: String,
+        suggestedFileName: String,
+        allowAutoCommit: Boolean
+    ) {
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isParsing = true,
+                    errorMessage = null,
+                    requiresRelogin = false,
+                    preview = null,
+                    confirmationDecision = null
+                )
+            }
+            try {
+                val rawPreview = withContext(Dispatchers.IO) {
+                    JwxtExcelDownloader.parseFromBlobDataUrl(
+                        dataUrl = dataUrl,
+                        suggestedFileName = suggestedFileName,
+                        cacheDir = app.cacheDir
+                    )
+                }
+                diagnosticLog.record("PARSE", "WebView 同源导出 Excel 解析完成：${rawPreview.candidates.size} 条，warnings=${rawPreview.warnings.size}")
+                finalizeOnlineParsedPreview(rawPreview, detectedStartDate = null, allowAutoCommit = allowAutoCommit)
+            } catch (e: SessionExpiredException) {
+                diagnosticLog.record("AUTH", "同源导出返回登录页：${e.message}")
+                _uiState.update {
+                    it.copy(
+                        isParsing = false,
+                        preview = null,
+                        requiresRelogin = true,
+                        errorMessage = e.message ?: "登录已过期，请重新登录"
+                    )
+                }
+            } catch (t: Throwable) {
+                diagnosticLog.record("ERR", "同源导出解析异常：${t.message}")
+                _uiState.update {
+                    it.copy(
+                        isParsing = false,
+                        preview = null,
+                        errorMessage = "导出文件解析失败（现有课表未受影响）：${t.message ?: "未知错误"}"
+                    )
+                }
+            }
+        }
+    }
+
+    fun handleOnlineApiSyncPayload(
+        xnxq: String,
+        zclistJson: String,
+        kbJson: String,
+        allowAutoCommit: Boolean
+    ) {
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isParsing = true,
+                    errorMessage = null,
+                    requiresRelogin = false,
+                    preview = null,
+                    confirmationDecision = null
+                )
+            }
+            try {
+                val (rawPreview, startDate) = withContext(Dispatchers.Default) {
+                    val cal = JwxtSyncStateMachine.parseZclistResponse(zclistJson)
+                    val parsed = JwxtSyncStateMachine.parseSdpkkbListJson(
+                        json = kbJson,
+                        xnxq = xnxq,
+                        fileNameLabel = "教务系统在线同步 ($xnxq)"
+                    )
+                    val adjusted = if (cal != null && cal.totalWeeks > 0) {
+                        parsed.copy(detectedMaxWeek = maxOf(parsed.detectedMaxWeek, cal.totalWeeks))
+                    } else {
+                        parsed
+                    }
+                    adjusted to cal?.startDateIso
+                }
+                diagnosticLog.record("PARSE", "同源官方课表接口解析完成：${rawPreview.candidates.size} 条，开学日=${startDate ?: "未提供"}")
+                finalizeOnlineParsedPreview(rawPreview, detectedStartDate = startDate, allowAutoCommit = allowAutoCommit)
+            } catch (e: SessionExpiredException) {
+                diagnosticLog.record("AUTH", "课表接口返回未授权：${e.message}")
+                _uiState.update {
+                    it.copy(
+                        isParsing = false,
+                        preview = null,
+                        requiresRelogin = true,
+                        errorMessage = e.message ?: "教务会话已过期，请重新登录"
+                    )
+                }
+            } catch (t: Throwable) {
+                diagnosticLog.record("ERR", "同源课表接口解析异常：${t.message}")
+                _uiState.update {
+                    it.copy(
+                        isParsing = false,
+                        preview = null,
+                        errorMessage = "解析教务课表失败（现有课表未受影响）：${t.message ?: "未知错误"}"
+                    )
+                }
+            }
+        }
+    }
+
+    private suspend fun finalizeOnlineParsedPreview(
+        rawPreview: ImportPreviewResult,
+        detectedStartDate: String?,
+        allowAutoCommit: Boolean
+    ) {
+        val semester = repository.ensureInitialized()
+        val annotated = repository.annotateDuplicates(semester.id, rawPreview)
+        val courses = repository.getCoursesSnapshot(semester.id)
+        val sessions = repository.getSessionsSnapshot(semester.id)
+        val overrides = repository.getOverridesSnapshot(semester.id)
+
+        val decision = JwxtSyncStateMachine.evaluateSyncConfirmation(
+            preview = annotated,
+            existingCourses = courses,
+            existingSessions = sessions,
+            existingOverrides = overrides
+        )
+        val resolvedStartDate = detectedStartDate?.takeIf { it.isNotBlank() } ?: semester.startDate
+
+        if (allowAutoCommit && !decision.requiresConfirmation && annotated.candidates.isNotEmpty()) {
+            val summary = repository.commitImport(
+                semesterId = semester.id,
+                preview = annotated,
+                mode = ImportMode.MERGE_SKIP_DUPLICATES,
+                applyDetectedSemesterMeta = true,
+                confirmedStartDateIso = resolvedStartDate
+            )
+            JwxtExcelDownloader.cleanupTempDir(app.cacheDir)
+            WidgetUpdateHelper.refreshAllWidgets(app)
+            val msg = "课表同步完成：新增 ${summary.insertedCount} 条排课，保持 ${summary.skippedDuplicateCount} 条不变"
+            diagnosticLog.record("SYNC", "无冲突自动提交完成：$msg")
+            _uiState.update {
+                it.copy(
+                    isParsing = false,
+                    preview = null,
+                    confirmationDecision = decision,
+                    commitSummary = summary,
+                    autoSyncCompletedMessage = msg
+                )
+            }
+        } else {
+            diagnosticLog.record("SYNC", "需要用户确认后再提交：reasons=${decision.reasons.joinToString("; ")}")
+            _uiState.update {
+                it.copy(
+                    isParsing = false,
+                    preview = annotated,
+                    confirmationDecision = decision,
+                    confirmedStartDateIso = resolvedStartDate,
+                    errorMessage = if (annotated.candidates.isEmpty() && annotated.warnings.isNotEmpty()) {
+                        annotated.warnings.first()
+                    } else {
+                        null
+                    }
+                )
+            }
+        }
+    }
+
+    fun consumeAutoSyncMessage() {
+        _uiState.update { it.copy(autoSyncCompletedMessage = null) }
+    }
+
     fun selectImportMode(mode: ImportMode) {
         _uiState.update { it.copy(importMode = mode) }
     }
@@ -87,17 +363,31 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(applyDetectedSemesterMeta = enabled) }
     }
 
+    fun setConfirmedStartDate(isoDate: String) {
+        val aligned = DateTimeUtils.parseDate(isoDate)
+            ?.let { DateTimeUtils.formatDate(DateTimeUtils.mondayOf(it)) }
+            ?: isoDate
+        _uiState.update { it.copy(confirmedStartDateIso = aligned) }
+    }
+
+    fun clearError() {
+        _uiState.update { it.copy(errorMessage = null, requiresRelogin = false) }
+    }
+
     fun cancelPreview() {
+        JwxtExcelDownloader.cleanupTempDir(app.cacheDir)
         _uiState.update {
             it.copy(
                 preview = null,
+                confirmationDecision = null,
                 errorMessage = null,
+                requiresRelogin = false,
                 commitSummary = null
             )
         }
     }
 
-    fun confirmImport(onSuccess: () -> Unit = {}) {
+    fun confirmImport(onSuccess: (summaryText: String) -> Unit = {}) {
         val currentPreview = _uiState.value.preview ?: return
         if (currentPreview.candidates.isEmpty()) return
 
@@ -109,17 +399,21 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
                     semesterId = semester.id,
                     preview = currentPreview,
                     mode = _uiState.value.importMode,
-                    applyDetectedSemesterMeta = _uiState.value.applyDetectedSemesterMeta
+                    applyDetectedSemesterMeta = _uiState.value.applyDetectedSemesterMeta,
+                    confirmedStartDateIso = _uiState.value.confirmedStartDateIso.takeIf { it.isNotBlank() }
                 )
+                JwxtExcelDownloader.cleanupTempDir(app.cacheDir)
                 WidgetUpdateHelper.refreshAllWidgets(app)
+                val msg = "导入成功：新增 ${summary.insertedCount} 条排课，跳过重复 ${summary.skippedDuplicateCount} 条"
                 _uiState.update {
                     it.copy(
                         isCommitting = false,
                         commitSummary = summary,
-                        preview = null
+                        preview = null,
+                        confirmationDecision = null
                     )
                 }
-                onSuccess()
+                onSuccess(msg)
             } catch (t: Throwable) {
                 _uiState.update {
                     it.copy(

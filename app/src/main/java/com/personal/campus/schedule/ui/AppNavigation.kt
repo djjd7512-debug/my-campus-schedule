@@ -22,6 +22,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.personal.campus.schedule.ui.importer.ImportScreen
 import com.personal.campus.schedule.ui.importer.ImportViewModel
+import com.personal.campus.schedule.ui.importer.JwxtSyncScreen
 import com.personal.campus.schedule.ui.schedule.WeekScheduleScreen
 import com.personal.campus.schedule.ui.schedule.WeekScheduleViewModel
 import com.personal.campus.schedule.ui.settings.SettingsScreen
@@ -44,7 +45,9 @@ fun CampusScheduleApp(
 ) {
     var currentTab by remember { mutableStateOf(MainTab.WEEK) }
     var showImportScreen by remember { mutableStateOf(false) }
+    var showJwxtWebBrowser by remember { mutableStateOf(false) }
     var highlightSessionId by remember { mutableStateOf<Long?>(null) }
+    var syncResultBanner by remember { mutableStateOf<String?>(null) }
 
     val weekViewModel: WeekScheduleViewModel = viewModel()
     val todayViewModel: TodayViewModel = viewModel()
@@ -66,12 +69,42 @@ fun CampusScheduleApp(
         }
     }
 
+    if (showJwxtWebBrowser) {
+        JwxtSyncScreen(
+            viewModel = importViewModel,
+            onClose = {
+                showJwxtWebBrowser = false
+            },
+            onSwitchToLocalExcel = {
+                showJwxtWebBrowser = false
+                showImportScreen = true
+            },
+            onPreviewReady = {
+                showJwxtWebBrowser = false
+                showImportScreen = true
+            },
+            onAutoSyncFinished = { summary ->
+                showJwxtWebBrowser = false
+                showImportScreen = false
+                syncResultBanner = summary
+                currentTab = MainTab.WEEK
+            }
+        )
+        return
+    }
+
     if (showImportScreen) {
         ImportScreen(
             viewModel = importViewModel,
             onBack = { showImportScreen = false },
-            onImportCompleted = {
+            onOpenJwxtOnlineImport = {
                 showImportScreen = false
+                showJwxtWebBrowser = true
+            },
+            onImportCompleted = { summary ->
+                showImportScreen = false
+                showJwxtWebBrowser = false
+                syncResultBanner = summary
                 currentTab = MainTab.WEEK
             }
         )
@@ -98,6 +131,9 @@ fun CampusScheduleApp(
                     viewModel = weekViewModel,
                     highlightSessionId = highlightSessionId,
                     onConsumeHighlight = { highlightSessionId = null },
+                    syncBannerMessage = syncResultBanner,
+                    onDismissSyncBanner = { syncResultBanner = null },
+                    onOpenSync = { showJwxtWebBrowser = true },
                     onOpenImport = { showImportScreen = true }
                 )
                 MainTab.TODAY -> TodayScreen(
@@ -114,7 +150,8 @@ fun CampusScheduleApp(
                 )
                 MainTab.SETTINGS -> SettingsScreen(
                     viewModel = settingsViewModel,
-                    onOpenImport = { showImportScreen = true }
+                    onOpenImport = { showImportScreen = true },
+                    onOpenJwxtOnlineImport = { showJwxtWebBrowser = true }
                 )
             }
         }
