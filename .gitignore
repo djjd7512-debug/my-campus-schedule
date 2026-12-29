@@ -1,16 +1,52 @@
-*.iml
+# Gradle & Kotlin caches
 .gradle/
 .kotlin/
-local.properties
-.idea/
-.DS_Store
 build/
 app/build/
-captures/
 .externalNativeBuild/
 .cxx/
+
+# Local environment & IDE files
+local.properties
+*.iml
+.idea/
+captures/
+.DS_Store
+Thumbs.db
+
+# Compiled packages & reverse-engineering artifacts
+*.apk
+*.aab
+*.ap_
+*.dex
+decompiled/
+
+# Signing keys, certificates & local secrets
 *.jks
 *.keystore
+*.p12
+*.pem
+*.key
+keystore.properties
+.env
+.env.*
+
+# Personal timetable files (never commit personal Excel schedules)
 *.xlsx
 *.xls
+*.csv
 !app/src/test/resources/synthetic_*.xlsx
+
+# Diagnostic logs, emulator screenshots & local toolchain directories
+*.log
+*.hprof
+diag_logs/
+screenshots/
+emu_shots/
+lg_shots/
+/*.png
+/*.jpg
+/*.jpeg
+android-toolchain/
+sdk/
+avd/
