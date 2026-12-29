@@ -12,7 +12,7 @@ object XlsWorkbookReader {
     fun read(inputStream: InputStream): SpreadsheetWorkbook {
         val settings = WorkbookSettings().apply {
             encoding = "GBK"
-            suppressWarnings = true
+            setSuppressWarnings(true)
         }
         val workbook = Workbook.getWorkbook(inputStream, settings)
         try {

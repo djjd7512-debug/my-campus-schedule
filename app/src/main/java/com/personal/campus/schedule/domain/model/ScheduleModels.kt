@@ -1,6 +1,5 @@
 package com.personal.campus.schedule.domain.model
 
-import org.json.JSONObject
 import java.time.LocalTime
 
 enum class ThemeMode(val label: String) {
@@ -79,36 +78,77 @@ data class OverridePayload(
     val note: String? = null
 ) {
     fun toJson(): String {
-        val obj = JSONObject()
-        name?.let { obj.put("name", it) }
-        teacher?.let { obj.put("teacher", it) }
-        location?.let { obj.put("location", it) }
-        dayOfWeek?.let { obj.put("dayOfWeek", it) }
-        startSection?.let { obj.put("startSection", it) }
-        endSection?.let { obj.put("endSection", it) }
-        weekMask?.let { obj.put("weekMask", it) }
-        colorIndex?.let { obj.put("colorIndex", it) }
-        note?.let { obj.put("note", it) }
-        return obj.toString()
+        val parts = ArrayList<String>(9)
+        name?.let { parts.add("\"name\":\"${escapeJson(it)}\"") }
+        teacher?.let { parts.add("\"teacher\":\"${escapeJson(it)}\"") }
+        location?.let { parts.add("\"location\":\"${escapeJson(it)}\"") }
+        dayOfWeek?.let { parts.add("\"dayOfWeek\":$it") }
+        startSection?.let { parts.add("\"startSection\":$it") }
+        endSection?.let { parts.add("\"endSection\":$it") }
+        weekMask?.let { parts.add("\"weekMask\":$it") }
+        colorIndex?.let { parts.add("\"colorIndex\":$it") }
+        note?.let { parts.add("\"note\":\"${escapeJson(it)}\"") }
+        return "{${parts.joinToString(",")}}"
     }
 
     companion object {
+        private fun escapeJson(value: String): String = buildString(value.length) {
+            for (ch in value) {
+                when (ch) {
+                    '\\' -> append("\\\\")
+                    '"' -> append("\\\"")
+                    '\n' -> append("\\n")
+                    '\r' -> append("\\r")
+                    '\t' -> append("\\t")
+                    else -> append(ch)
+                }
+            }
+        }
+
+        private fun unescapeJson(value: String): String = buildString(value.length) {
+            var i = 0
+            while (i < value.length) {
+                val ch = value[i]
+                if (ch == '\\' && i + 1 < value.length) {
+                    when (val next = value[i + 1]) {
+                        '\\' -> append('\\')
+                        '"' -> append('"')
+                        'n' -> append('\n')
+                        'r' -> append('\r')
+                        't' -> append('\t')
+                        else -> append(next)
+                    }
+                    i += 2
+                } else {
+                    append(ch)
+                    i++
+                }
+            }
+        }
+
+        private fun extractString(json: String, key: String): String? {
+            val regex = Regex(""""$key"\s*:\s*"((?:\\.|[^"\\])*)"""")
+            return regex.find(json)?.groupValues?.get(1)?.let { unescapeJson(it) }
+        }
+
+        private fun extractLong(json: String, key: String): Long? {
+            val regex = Regex(""""$key"\s*:\s*(-?\d+)""")
+            return regex.find(json)?.groupValues?.get(1)?.toLongOrNull()
+        }
+
         fun fromJson(json: String): OverridePayload {
-            if (json.isBlank()) return OverridePayload()
-            return runCatching {
-                val obj = JSONObject(json)
-                OverridePayload(
-                    name = if (obj.has("name")) obj.getString("name") else null,
-                    teacher = if (obj.has("teacher")) obj.getString("teacher") else null,
-                    location = if (obj.has("location")) obj.getString("location") else null,
-                    dayOfWeek = if (obj.has("dayOfWeek")) obj.getInt("dayOfWeek") else null,
-                    startSection = if (obj.has("startSection")) obj.getInt("startSection") else null,
-                    endSection = if (obj.has("endSection")) obj.getInt("endSection") else null,
-                    weekMask = if (obj.has("weekMask")) obj.getLong("weekMask") else null,
-                    colorIndex = if (obj.has("colorIndex")) obj.getInt("colorIndex") else null,
-                    note = if (obj.has("note")) obj.getString("note") else null
-                )
-            }.getOrDefault(OverridePayload())
+            if (json.isBlank() || json.trim() == "{}") return OverridePayload()
+            return OverridePayload(
+                name = extractString(json, "name"),
+                teacher = extractString(json, "teacher"),
+                location = extractString(json, "location"),
+                dayOfWeek = extractLong(json, "dayOfWeek")?.toInt(),
+                startSection = extractLong(json, "startSection")?.toInt(),
+                endSection = extractLong(json, "endSection")?.toInt(),
+                weekMask = extractLong(json, "weekMask"),
+                colorIndex = extractLong(json, "colorIndex")?.toInt(),
+                note = extractString(json, "note")
+            )
         }
     }
 }

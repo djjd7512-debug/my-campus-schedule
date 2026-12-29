@@ -24,6 +24,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Notes
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
@@ -31,7 +32,6 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.LocationOn
-import androidx.compose.material.icons.rounded.Notes
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.Schedule
@@ -834,7 +834,7 @@ private fun CourseDetailSheet(
                 DetailRow(icon = Icons.Rounded.Person, label = "教师", value = item.teacher)
             }
             if (item.note.isNotBlank()) {
-                DetailRow(icon = Icons.Rounded.Notes, label = "备注", value = item.note)
+                DetailRow(icon = Icons.AutoMirrored.Rounded.Notes, label = "备注", value = item.note)
             }
 
             HorizontalDivider()

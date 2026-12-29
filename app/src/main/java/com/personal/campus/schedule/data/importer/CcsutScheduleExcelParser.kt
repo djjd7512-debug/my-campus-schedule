@@ -256,7 +256,7 @@ object CcsutScheduleExcelParser {
         return null
     }
 
-    internal fun parseCellCourses(
+    private fun parseCellCourses(
         cellText: String,
         dayOfWeek: Int,
         startSection: Int,

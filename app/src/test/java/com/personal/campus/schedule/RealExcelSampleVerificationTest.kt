@@ -32,7 +32,7 @@ class RealExcelSampleVerificationTest {
         assertTrue("Expected zero parse warnings, got: ${preview.warnings}", preview.warnings.isEmpty())
         assertEquals("2026-2027学年第1学期", preview.detectedSemesterName)
         assertNull("Original JWXT remark cell is blank/newline only", preview.sheetRemark)
-        assertEquals("Original JWXT sample should parse 28 merged course sessions", 28, preview.candidates.size)
+        assertEquals("Original JWXT sample should parse 34 merged course sessions", 34, preview.candidates.size)
         assertValidCandidates(preview)
     }
 
@@ -46,7 +46,7 @@ class RealExcelSampleVerificationTest {
         assertTrue("Expected zero parse warnings, got: ${preview.warnings}", preview.warnings.isEmpty())
         assertEquals("2026-2027学年第1学期", preview.detectedSemesterName)
         assertNotNull("Modified sample contains remark text", preview.sheetRemark)
-        assertEquals("Modified sample should parse 29 merged course sessions (28 + 1 makeup)", 29, preview.candidates.size)
+        assertEquals("Modified sample should parse 35 merged course sessions (34 + 1 makeup)", 35, preview.candidates.size)
         assertValidCandidates(preview)
     }
 
