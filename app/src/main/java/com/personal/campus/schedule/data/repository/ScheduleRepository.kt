@@ -1,0 +1,455 @@
+package com.personal.campus.schedule.data.repository
+
+import androidx.room.withTransaction
+import com.personal.campus.schedule.data.local.database.ScheduleDatabase
+import com.personal.campus.schedule.data.local.entity.CourseEntity
+import com.personal.campus.schedule.data.local.entity.CourseOverrideEntity
+import com.personal.campus.schedule.data.local.entity.CourseSessionEntity
+import com.personal.campus.schedule.data.local.entity.OverrideOperation
+import com.personal.campus.schedule.data.local.entity.SemesterEntity
+import com.personal.campus.schedule.data.local.entity.SessionSource
+import com.personal.campus.schedule.data.local.entity.TimeSlotEntity
+import com.personal.campus.schedule.domain.model.EditScope
+import com.personal.campus.schedule.domain.model.ImportCourseCandidate
+import com.personal.campus.schedule.domain.model.ImportMode
+import com.personal.campus.schedule.domain.model.ImportPreviewResult
+import com.personal.campus.schedule.domain.model.OverridePayload
+import com.personal.campus.schedule.util.DateTimeUtils
+import com.personal.campus.schedule.util.WeekMaskUtils
+import kotlinx.coroutines.flow.Flow
+import java.time.LocalDate
+import kotlin.math.abs
+
+data class CourseFormInput(
+    val name: String,
+    val teacher: String,
+    val location: String,
+    val dayOfWeek: Int,
+    val startSection: Int,
+    val endSection: Int,
+    val weekMask: Long,
+    val colorIndex: Int,
+    val note: String
+)
+
+data class ImportCommitSummary(
+    val insertedCount: Int,
+    val skippedDuplicateCount: Int
+)
+
+class ScheduleRepository(
+    private val database: ScheduleDatabase
+) {
+    private val dao = database.scheduleDao()
+
+    val activeSemesterFlow: Flow<SemesterEntity?> = dao.observeActiveSemester()
+    val allSemestersFlow: Flow<List<SemesterEntity>> = dao.observeSemesters()
+
+    fun observeTimeSlots(semesterId: Long): Flow<List<TimeSlotEntity>> =
+        dao.observeTimeSlots(semesterId)
+
+    fun observeCourses(semesterId: Long): Flow<List<CourseEntity>> =
+        dao.observeCourses(semesterId)
+
+    fun observeSessions(semesterId: Long): Flow<List<CourseSessionEntity>> =
+        dao.observeSessionsForSemester(semesterId)
+
+    fun observeOverrides(semesterId: Long): Flow<List<CourseOverrideEntity>> =
+        dao.observeOverridesForSemester(semesterId)
+
+    /**
+     * Ensures there is always an active semester with default 10-section time slots on first launch.
+     */
+    suspend fun ensureInitialized(): SemesterEntity = database.withTransaction {
+        val existingActive = dao.getActiveSemester()
+        if (existingActive != null) {
+            if (dao.getTimeSlots(existingActive.id).isEmpty()) {
+                insertDefaultTimeSlots(existingActive.id)
+            }
+            return@withTransaction existingActive
+        }
+
+        val first = dao.getFirstSemester()
+        if (first != null) {
+            dao.activateSemester(first.id)
+            if (dao.getTimeSlots(first.id).isEmpty()) {
+                insertDefaultTimeSlots(first.id)
+            }
+            return@withTransaction first.copy(isActive = true)
+        }
+
+        val defaultSemester = buildDefaultSemester()
+        val id = dao.insertSemester(defaultSemester)
+        insertDefaultTimeSlots(id)
+        defaultSemester.copy(id = id)
+    }
+
+    private fun buildDefaultSemester(): SemesterEntity {
+        val today = LocalDate.now()
+        val year = today.year
+        val (name, startDate) = when {
+            today.monthValue >= 8 -> "$year-${year + 1}学年第1学期" to LocalDate.of(year, 9, 1)
+            today.monthValue == 1 -> "${year - 1}-${year}学年第1学期" to LocalDate.of(year - 1, 9, 1)
+            else -> "${year - 1}-${year}学年第2学期" to LocalDate.of(year, 2, 24)
+        }
+        val monday = DateTimeUtils.mondayOf(startDate)
+        return SemesterEntity(
+            name = name,
+            startDate = DateTimeUtils.formatDate(monday),
+            totalWeeks = 20,
+            isActive = true
+        )
+    }
+
+    private suspend fun insertDefaultTimeSlots(semesterId: Long) {
+        val slots = DateTimeUtils.defaultTimeSlots.mapIndexed { idx, (start, end) ->
+            TimeSlotEntity(
+                semesterId = semesterId,
+                sectionNumber = idx + 1,
+                startTime = start,
+                endTime = end
+            )
+        }
+        dao.insertTimeSlots(slots)
+    }
+
+    suspend fun getActiveSemesterSnapshot(): SemesterEntity = ensureInitialized()
+
+    suspend fun getCoursesSnapshot(semesterId: Long): List<CourseEntity> =
+        dao.getCourses(semesterId)
+
+    suspend fun getSessionsSnapshot(semesterId: Long): List<CourseSessionEntity> =
+        dao.getSessionsForSemester(semesterId)
+
+    suspend fun getOverridesSnapshot(semesterId: Long): List<CourseOverrideEntity> =
+        dao.getOverridesForSemester(semesterId)
+
+    suspend fun getTimeSlotsSnapshot(semesterId: Long): List<TimeSlotEntity> =
+        dao.getTimeSlots(semesterId)
+
+    suspend fun updateSemesterConfig(
+        semesterId: Long,
+        name: String,
+        startDateIso: String,
+        totalWeeks: Int
+    ) {
+        database.withTransaction {
+            val active = dao.getActiveSemester() ?: return@withTransaction
+            if (active.id != semesterId) return@withTransaction
+            val normalizedMonday = DateTimeUtils.parseDate(startDateIso)
+                ?.let { DateTimeUtils.formatDate(DateTimeUtils.mondayOf(it)) }
+                ?: active.startDate
+            dao.updateSemester(
+                active.copy(
+                    name = name.trim().ifEmpty { active.name },
+                    startDate = normalizedMonday,
+                    totalWeeks = totalWeeks.coerceIn(1, 30)
+                )
+            )
+        }
+    }
+
+    suspend fun updateTimeSlots(semesterId: Long, slots: List<TimeSlotEntity>) {
+        database.withTransaction {
+            dao.deleteTimeSlotsForSemester(semesterId)
+            val normalized = slots
+                .sortedBy { it.sectionNumber }
+                .mapIndexed { idx, slot ->
+                    TimeSlotEntity(
+                        semesterId = semesterId,
+                        sectionNumber = idx + 1,
+                        startTime = slot.startTime.trim(),
+                        endTime = slot.endTime.trim()
+                    )
+                }
+            dao.insertTimeSlots(normalized)
+        }
+    }
+
+    suspend fun resetTimeSlotsToDefault(semesterId: Long) {
+        database.withTransaction {
+            dao.deleteTimeSlotsForSemester(semesterId)
+            insertDefaultTimeSlots(semesterId)
+        }
+    }
+
+    // --- Course CRUD with non-destructive override support ---
+
+    suspend fun addManualCourse(semesterId: Long, input: CourseFormInput): Long =
+        database.withTransaction {
+            val courseId = dao.insertCourse(
+                CourseEntity(
+                    semesterId = semesterId,
+                    name = input.name.trim(),
+                    teacher = input.teacher.trim(),
+                    color = input.colorIndex.coerceIn(0, 11),
+                    note = input.note.trim()
+                )
+            )
+            dao.insertSession(
+                CourseSessionEntity(
+                    courseId = courseId,
+                    dayOfWeek = input.dayOfWeek.coerceIn(1, 7),
+                    startSection = input.startSection.coerceAtLeast(1),
+                    endSection = input.endSection.coerceAtLeast(input.startSection),
+                    location = input.location.trim(),
+                    weekMask = input.weekMask,
+                    source = SessionSource.MANUAL
+                )
+            )
+        }
+
+    suspend fun editSession(
+        sessionId: Long,
+        scope: EditScope,
+        targetWeek: Int,
+        input: CourseFormInput
+    ) {
+        database.withTransaction {
+            val session = dao.getSessionById(sessionId) ?: return@withTransaction
+            val course = dao.getCourseById(session.courseId) ?: return@withTransaction
+
+            val payload = OverridePayload(
+                name = input.name.trim(),
+                teacher = input.teacher.trim(),
+                location = input.location.trim(),
+                dayOfWeek = input.dayOfWeek.coerceIn(1, 7),
+                startSection = input.startSection.coerceAtLeast(1),
+                endSection = input.endSection.coerceAtLeast(input.startSection),
+                weekMask = if (scope == EditScope.ALL_WEEKS) input.weekMask else null,
+                colorIndex = input.colorIndex.coerceIn(0, 11),
+                note = input.note.trim()
+            )
+
+            if (session.source == SessionSource.MANUAL && scope == EditScope.ALL_WEEKS) {
+                // Directly update manual course & session, clear stale all-week override
+                dao.updateCourse(
+                    course.copy(
+                        name = input.name.trim(),
+                        teacher = input.teacher.trim(),
+                        color = input.colorIndex.coerceIn(0, 11),
+                        note = input.note.trim()
+                    )
+                )
+                dao.updateSession(
+                    session.copy(
+                        dayOfWeek = input.dayOfWeek.coerceIn(1, 7),
+                        startSection = input.startSection.coerceAtLeast(1),
+                        endSection = input.endSection.coerceAtLeast(input.startSection),
+                        location = input.location.trim(),
+                        weekMask = input.weekMask
+                    )
+                )
+                dao.getAllWeekOverride(sessionId)?.let { dao.deleteOverrideById(it.id) }
+            } else if (scope == EditScope.SINGLE_WEEK) {
+                val existing = dao.getSingleWeekOverride(sessionId, targetWeek)
+                val entity = CourseOverrideEntity(
+                    id = existing?.id ?: 0L,
+                    targetSessionId = sessionId,
+                    targetWeek = targetWeek,
+                    operation = OverrideOperation.MODIFY,
+                    updatedData = payload.toJson(),
+                    updatedAt = System.currentTimeMillis()
+                )
+                if (existing != null) dao.updateOverride(entity) else dao.insertOverride(entity)
+            } else {
+                // Imported session edited for ALL_WEEKS -> save non-destructive override
+                val existing = dao.getAllWeekOverride(sessionId)
+                val entity = CourseOverrideEntity(
+                    id = existing?.id ?: 0L,
+                    targetSessionId = sessionId,
+                    targetWeek = null,
+                    operation = OverrideOperation.MODIFY,
+                    updatedData = payload.toJson(),
+                    updatedAt = System.currentTimeMillis()
+                )
+                if (existing != null) dao.updateOverride(entity) else dao.insertOverride(entity)
+            }
+        }
+    }
+
+    suspend fun deleteSession(
+        sessionId: Long,
+        scope: EditScope,
+        targetWeek: Int
+    ) {
+        database.withTransaction {
+            val session = dao.getSessionById(sessionId) ?: return@withTransaction
+            val course = dao.getCourseById(session.courseId)
+
+            if (scope == EditScope.SINGLE_WEEK) {
+                if (session.source == SessionSource.MANUAL) {
+                    val newMask = WeekMaskUtils.removeWeek(session.weekMask, targetWeek)
+                    if (newMask == 0L) {
+                        dao.deleteSessionById(sessionId)
+                        course?.let { dao.deleteOrphanCourses(it.semesterId) }
+                    } else {
+                        dao.updateSession(session.copy(weekMask = newMask))
+                        dao.getSingleWeekOverride(sessionId, targetWeek)
+                            ?.let { dao.deleteOverrideById(it.id) }
+                    }
+                } else {
+                    val existing = dao.getSingleWeekOverride(sessionId, targetWeek)
+                    val entity = CourseOverrideEntity(
+                        id = existing?.id ?: 0L,
+                        targetSessionId = sessionId,
+                        targetWeek = targetWeek,
+                        operation = OverrideOperation.DELETE,
+                        updatedData = "{}",
+                        updatedAt = System.currentTimeMillis()
+                    )
+                    if (existing != null) dao.updateOverride(entity) else dao.insertOverride(entity)
+                }
+            } else {
+                if (session.source == SessionSource.MANUAL) {
+                    dao.deleteSessionById(sessionId)
+                    course?.let { dao.deleteOrphanCourses(it.semesterId) }
+                } else {
+                    // Non-destructive delete for imported session
+                    val existing = dao.getAllWeekOverride(sessionId)
+                    val entity = CourseOverrideEntity(
+                        id = existing?.id ?: 0L,
+                        targetSessionId = sessionId,
+                        targetWeek = null,
+                        operation = OverrideOperation.DELETE,
+                        updatedData = "{}",
+                        updatedAt = System.currentTimeMillis()
+                    )
+                    if (existing != null) dao.updateOverride(entity) else dao.insertOverride(entity)
+                }
+            }
+        }
+    }
+
+    suspend fun restoreSessionOverrides(sessionId: Long) {
+        database.withTransaction {
+            dao.deleteOverridesForSession(sessionId)
+        }
+    }
+
+    // --- Excel Import Preview Annotation & Transactional Commit ---
+
+    suspend fun annotateDuplicates(
+        semesterId: Long,
+        preview: ImportPreviewResult
+    ): ImportPreviewResult {
+        val existingKeys = buildExistingSemanticKeys(semesterId)
+        var dupCount = 0
+        val annotated = preview.candidates.map { candidate ->
+            val dup = existingKeys.contains(candidate.semanticKey())
+            if (dup) dupCount++
+            candidate.copy(isDuplicate = dup)
+        }
+        return preview.copy(
+            candidates = annotated,
+            duplicateCount = dupCount
+        )
+    }
+
+    /**
+     * Commits parsed Excel candidates atomically inside a Room transaction.
+     * - MERGE_SKIP_DUPLICATES: preserves all existing courses & overrides, skips identical sessions.
+     * - REPLACE_IMPORTED_KEEP_MANUAL: clears previous IMPORTED sessions while preserving MANUAL courses.
+     */
+    suspend fun commitImport(
+        semesterId: Long,
+        preview: ImportPreviewResult,
+        mode: ImportMode,
+        applyDetectedSemesterMeta: Boolean
+    ): ImportCommitSummary = database.withTransaction {
+        val semester = dao.getActiveSemester()
+        if (applyDetectedSemesterMeta && semester != null && semester.id == semesterId) {
+            val newName = preview.detectedSemesterName ?: semester.name
+            val newTotalWeeks = maxOf(semester.totalWeeks, preview.detectedMaxWeek).coerceAtMost(30)
+            dao.updateSemester(semester.copy(name = newName, totalWeeks = newTotalWeeks))
+        }
+
+        if (mode == ImportMode.REPLACE_IMPORTED_KEEP_MANUAL) {
+            dao.deleteImportedSessionsForSemester(semesterId)
+            dao.deleteOrphanCourses(semesterId)
+        }
+
+        val existingKeys = buildExistingSemanticKeys(semesterId).toMutableSet()
+        val existingCourses = dao.getCourses(semesterId)
+        val courseByNameTeacher = HashMap<Pair<String, String>, CourseEntity>()
+        val colorByCourseName = HashMap<String, Int>()
+        for (c in existingCourses) {
+            courseByNameTeacher[c.name.trim() to c.teacher.trim()] = c
+            colorByCourseName.putIfAbsent(c.name.trim(), c.color)
+        }
+
+        var inserted = 0
+        var skipped = 0
+
+        for (candidate in preview.candidates) {
+            val key = candidate.semanticKey()
+            if (existingKeys.contains(key)) {
+                skipped++
+                continue
+            }
+
+            val nameKey = candidate.name.trim()
+            val teacherKey = candidate.teacher.trim()
+            val courseEntity = courseByNameTeacher[nameKey to teacherKey] ?: run {
+                val color = colorByCourseName[nameKey] ?: pickPaletteIndex(nameKey, colorByCourseName.size)
+                colorByCourseName.putIfAbsent(nameKey, color)
+                val newCourse = CourseEntity(
+                    semesterId = semesterId,
+                    name = nameKey,
+                    teacher = teacherKey,
+                    color = color,
+                    note = ""
+                )
+                val newId = dao.insertCourse(newCourse)
+                newCourse.copy(id = newId).also {
+                    courseByNameTeacher[nameKey to teacherKey] = it
+                }
+            }
+
+            dao.insertSession(
+                CourseSessionEntity(
+                    courseId = courseEntity.id,
+                    dayOfWeek = candidate.dayOfWeek.coerceIn(1, 7),
+                    startSection = candidate.startSection.coerceAtLeast(1),
+                    endSection = candidate.endSection.coerceAtLeast(candidate.startSection),
+                    location = candidate.location.trim(),
+                    weekMask = candidate.weekMask,
+                    source = SessionSource.IMPORTED
+                )
+            )
+            existingKeys.add(key)
+            inserted++
+        }
+
+        ImportCommitSummary(
+            insertedCount = inserted,
+            skippedDuplicateCount = skipped
+        )
+    }
+
+    private suspend fun buildExistingSemanticKeys(semesterId: Long): Set<String> {
+        val courses = dao.getCourses(semesterId).associateBy { it.id }
+        val sessions = dao.getSessionsForSemester(semesterId)
+        val keys = HashSet<String>(sessions.size)
+        for (s in sessions) {
+            val c = courses[s.courseId] ?: continue
+            val candidate = ImportCourseCandidate(
+                name = c.name,
+                teacher = c.teacher,
+                location = s.location,
+                dayOfWeek = s.dayOfWeek,
+                startSection = s.startSection,
+                endSection = s.endSection,
+                weekMask = s.weekMask,
+                weekExpressionRaw = ""
+            )
+            keys.add(candidate.semanticKey())
+        }
+        return keys
+    }
+
+    private fun pickPaletteIndex(courseName: String, fallbackIndex: Int): Int {
+        if (courseName.isBlank()) return fallbackIndex % 12
+        return abs(courseName.hashCode()) % 12
+    }
+}
