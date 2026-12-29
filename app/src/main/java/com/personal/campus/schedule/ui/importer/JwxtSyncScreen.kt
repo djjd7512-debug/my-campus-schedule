@@ -6,11 +6,15 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.Color
 import android.net.Uri
 import android.net.http.SslError
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.Message
+import android.view.ViewGroup
+import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.SslErrorHandler
@@ -21,6 +25,7 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import com.personal.campus.schedule.BuildConfig
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -32,6 +37,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -100,6 +106,19 @@ private const val DESKTOP_UA =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 
 /**
+ * Produces a standard Android Chrome Mobile User-Agent from the device's real WebView UA
+ * by removing the `; wv` and `Version/x.x` markers that cause some campus SSO SPAs to
+ * enter broken embedded-webview branches.
+ */
+internal fun buildStandardMobileUserAgent(defaultUa: String): String {
+    return defaultUa
+        .replace("; wv)", ")")
+        .replace(Regex("""\s*Version/\d+(?:\.\d+)*\s*"""), " ")
+        .replace(Regex("""\s{2,}"""), " ")
+        .trim()
+}
+
+/**
  * Strictly scoped bridge invoked ONLY on authenticated `tls.ccsut.cn` origin
  * for:
  * 1) Verifying session validity via same-origin `getXlzc` (never reading credentials)
@@ -113,7 +132,8 @@ private class JwxtSyncBridge(
     private val onBinaryExportReady: (dataUrl: String, fileName: String, originTag: String) -> Unit,
     private val onBinaryExportFailed: (reason: String, fallbackHint: String) -> Unit,
     private val onApiSyncPayload: (xnxq: String, zclistJson: String, kbJson: String) -> Unit,
-    private val onApiSyncFailed: (reason: String) -> Unit
+    private val onApiSyncFailed: (reason: String) -> Unit,
+    private val onRenderDiagReport: (summary: String) -> Unit
 ) {
     @JavascriptInterface
     fun reportSessionProbe(httpStatus: Int, retZero: Boolean) {
@@ -143,6 +163,11 @@ private class JwxtSyncBridge(
     @JavascriptInterface
     fun reportApiSyncError(reason: String) {
         mainHandler.post { onApiSyncFailed(reason) }
+    }
+
+    @JavascriptInterface
+    fun reportRenderDiag(summary: String) {
+        mainHandler.post { onRenderDiagReport(summary) }
     }
 }
 
@@ -349,7 +374,11 @@ fun JwxtSyncScreen(
         wv.evaluateJavascript(js, null)
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .navigationBarsPadding()
+    ) {
         TopAppBar(
             navigationIcon = {
                 IconButton(onClick = onClose) {
@@ -469,9 +498,9 @@ fun JwxtSyncScreen(
                                     settings.userAgentString = if (desktopMode) {
                                         DESKTOP_UA
                                     } else {
-                                        WebSettings.getDefaultUserAgent(context)
+                                        buildStandardMobileUserAgent(WebSettings.getDefaultUserAgent(context))
                                     }
-                                    settings.loadWithOverviewMode = desktopMode
+                                    settings.loadWithOverviewMode = true
                                     reload()
                                 }
                             }
@@ -775,6 +804,9 @@ fun JwxtSyncScreen(
                             stage = SyncStage.MANUAL_ASSIST
                             autoSyncEnabled = false
                             statusBanner = "自动获取未完成（$reason）。您可在下方手动点击导出，或改用本地 Excel 导入"
+                        },
+                        onRenderDiagReport = { summary ->
+                            viewModel.logDiag("DOM", summary)
                         }
                     ).also { wv ->
                         webViewRef = wv
@@ -836,7 +868,8 @@ fun JwxtSyncScreen(
 
     // Sanitized Diagnostic Log BottomSheet
     if (showDiagSheet) {
-        val events = viewModel.diagnosticLog.snapshot()
+        var diagRefreshTick by remember { mutableIntStateOf(0) }
+        val events = remember(diagRefreshTick, showDiagSheet) { viewModel.diagnosticLog.snapshot() }
         ModalBottomSheet(onDismissRequest = {
             showDiagSheet = false
             copiedNotice = false
@@ -853,7 +886,7 @@ fun JwxtSyncScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "脱敏诊断日志 (${events.size})",
                             style = MaterialTheme.typography.titleMedium,
@@ -865,23 +898,35 @@ fun JwxtSyncScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    Button(
-                        onClick = {
-                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                            cm?.setPrimaryClip(ClipData.newPlainText("sync_diag_log", viewModel.diagnosticLog.exportText()))
-                            copiedNotice = true
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedButton(
+                            onClick = {
+                                webViewRef?.let { wv ->
+                                    collectSanitizedRenderDiagnostics(wv)
+                                    mainHandler.postDelayed({ diagRefreshTick++ }, 250L)
+                                }
+                            }
+                        ) {
+                            Text("采集渲染")
                         }
-                    ) {
-                        Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(if (copiedNotice) "已复制" else "复制日志")
+                        Button(
+                            onClick = {
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                cm?.setPrimaryClip(ClipData.newPlainText("sync_diag_log", viewModel.diagnosticLog.exportText()))
+                                copiedNotice = true
+                            }
+                        ) {
+                            Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(if (copiedNotice) "已复制" else "复制")
+                        }
                     }
                 }
                 HorizontalDivider()
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(320.dp),
+                        .height(340.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     items(events) { ev ->
@@ -897,6 +942,39 @@ fun JwxtSyncScreen(
             }
         }
     }
+}
+
+/**
+ * Collects strictly sanitized viewport & DOM structure counts (zero form values,
+ * zero user text, zero cookies/tokens) to diagnose blank-page / layout issues.
+ */
+private fun collectSanitizedRenderDiagnostics(wv: WebView) {
+    val js = """
+        (function() {
+            try {
+                var root = document.querySelector('app-root');
+                var rootRect = root ? root.getBoundingClientRect() : null;
+                var pre = document.querySelector('.preloader');
+                var preStyle = pre ? window.getComputedStyle(pre) : null;
+                var inputs = document.querySelectorAll('input').length;
+                var buttons = document.querySelectorAll('button').length;
+                var forms = document.querySelectorAll('form').length;
+                var iframes = document.querySelectorAll('iframe').length;
+                var summary = 'ready=' + document.readyState
+                    + ' vp=' + window.innerWidth + 'x' + window.innerHeight
+                    + ' doc=' + document.documentElement.clientWidth + 'x' + document.documentElement.clientHeight
+                    + ' scrollH=' + document.documentElement.scrollHeight
+                    + ' appRoot=' + (rootRect ? Math.round(rootRect.width) + 'x' + Math.round(rootRect.height) + '(ch=' + root.childElementCount + ')' : 'none')
+                    + ' preloader=' + (preStyle ? preStyle.display + '/' + preStyle.opacity : 'none')
+                    + ' inputs=' + inputs + ' btns=' + buttons + ' forms=' + forms + ' iframes=' + iframes
+                    + ' tac=' + (typeof window.TAC);
+                JwxtSyncBridge.reportRenderDiag(summary);
+            } catch (e) {
+                JwxtSyncBridge.reportRenderDiag('diag-err=' + String(e && e.message ? e.message : e));
+            }
+        })();
+    """.trimIndent()
+    wv.evaluateJavascript(js, null)
 }
 
 private fun runSameOriginApiFallback(wv: WebView, viewModel: ImportViewModel) {
@@ -972,26 +1050,46 @@ private fun buildSyncWebView(
     onSameOriginBinaryError: (reason: String, fallbackHint: String) -> Unit,
     onHttpDownloadFallback: (url: String, userAgent: String?, disposition: String?, mimeType: String?) -> Unit,
     onApiSyncPayload: (xnxq: String, zclistJson: String, kbJson: String) -> Unit,
-    onApiSyncFailed: (reason: String) -> Unit
+    onApiSyncFailed: (reason: String) -> Unit,
+    onRenderDiagReport: (summary: String) -> Unit
 ): WebView {
-    val webView = WebView(context)
+    if (BuildConfig.DEBUG) {
+        WebView.setWebContentsDebuggingEnabled(true)
+    }
+    val webView = WebView(context).apply {
+        layoutParams = ViewGroup.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT
+        )
+        setBackgroundColor(Color.WHITE)
+    }
     val cookieManager = CookieManager.getInstance()
     cookieManager.setAcceptCookie(true)
     cookieManager.setAcceptThirdPartyCookies(webView, true)
 
+    val defaultUa = WebSettings.getDefaultUserAgent(context)
+    val standardMobileUa = buildStandardMobileUserAgent(defaultUa)
+    viewModel.logDiag("WEB", "WebView 初始化: uaMode=standard-mobile mixedContent=COMPATIBILITY_MODE thirdPartyCookie=true")
+
     webView.settings.apply {
         javaScriptEnabled = true
         domStorageEnabled = true
-        databaseEnabled = true
         javaScriptCanOpenWindowsAutomatically = true
         setSupportMultipleWindows(true)
         useWideViewPort = true
-        loadWithOverviewMode = false
+        loadWithOverviewMode = true
+        setSupportZoom(true)
         builtInZoomControls = true
         displayZoomControls = false
-        mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+        textZoom = 100
+        userAgentString = standardMobileUa
+        // Match Chrome's compatibility mode for passive mixed content while keeping strict SSL cert verification
+        mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
         allowFileAccess = false
         allowContentAccess = false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            isAlgorithmicDarkeningAllowed = false
+        }
     }
 
     webView.addJavascriptInterface(
@@ -1002,7 +1100,8 @@ private fun buildSyncWebView(
             onBinaryExportReady = onSameOriginBinaryExport,
             onBinaryExportFailed = onSameOriginBinaryError,
             onApiSyncPayload = onApiSyncPayload,
-            onApiSyncFailed = onApiSyncFailed
+            onApiSyncFailed = onApiSyncFailed,
+            onRenderDiagReport = onRenderDiagReport
         ),
         "JwxtSyncBridge"
     )
@@ -1049,13 +1148,16 @@ private fun buildSyncWebView(
             errorResponse: WebResourceResponse?
         ) {
             super.onReceivedHttpError(view, request, errorResponse)
-            if (request?.isForMainFrame == true) {
-                val url = request.url?.toString()
-                val code = errorResponse?.statusCode ?: 0
-                viewModel.logUrlDiag("HTTP_ERR", "mainFrame http=$code", url)
-                if (view != null && code >= 400 && JwxtOnlineImportConfig.isShortcutUrl(url)) {
-                    onShortcutErrorFallback(view, JwxtOnlineImportConfig.resolveShortcutFallback(url))
-                }
+            val url = request?.url?.toString()
+            val code = errorResponse?.statusCode ?: 0
+            val isMain = request?.isForMainFrame == true
+            viewModel.logUrlDiag(
+                if (isMain) "HTTP_ERR" else "SUB_HTTP_ERR",
+                "main=$isMain http=$code method=${request?.method ?: "?"}",
+                url
+            )
+            if (isMain && view != null && code >= 400 && JwxtOnlineImportConfig.isShortcutUrl(url)) {
+                onShortcutErrorFallback(view, JwxtOnlineImportConfig.resolveShortcutFallback(url))
             }
         }
 
@@ -1065,12 +1167,16 @@ private fun buildSyncWebView(
             error: WebResourceError?
         ) {
             super.onReceivedError(view, request, error)
-            if (request?.isForMainFrame == true) {
-                val url = request.url?.toString()
-                viewModel.logUrlDiag("WEB_ERR", "mainFrame errCode=${error?.errorCode}", url)
-                if (view != null && JwxtOnlineImportConfig.isShortcutUrl(url)) {
-                    onShortcutErrorFallback(view, JwxtOnlineImportConfig.resolveShortcutFallback(url))
-                }
+            val url = request?.url?.toString()
+            val isMain = request?.isForMainFrame == true
+            val desc = error?.description?.toString()?.take(60).orEmpty()
+            viewModel.logUrlDiag(
+                if (isMain) "WEB_ERR" else "SUB_WEB_ERR",
+                "main=$isMain errCode=${error?.errorCode} desc=$desc",
+                url
+            )
+            if (isMain && view != null && JwxtOnlineImportConfig.isShortcutUrl(url)) {
+                onShortcutErrorFallback(view, JwxtOnlineImportConfig.resolveShortcutFallback(url))
             }
         }
     }
@@ -1078,6 +1184,21 @@ private fun buildSyncWebView(
     webView.webChromeClient = object : WebChromeClient() {
         override fun onProgressChanged(view: WebView?, newProgress: Int) {
             onProgress(newProgress)
+        }
+
+        override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
+            if (consoleMessage != null) {
+                val level = consoleMessage.messageLevel()
+                if (level == ConsoleMessage.MessageLevel.ERROR || level == ConsoleMessage.MessageLevel.WARNING) {
+                    val safeSrc = JwxtOnlineImportConfig.sanitizeUrlForDisplay(consoleMessage.sourceId()).ifEmpty { "inline" }
+                    val rawMsg = consoleMessage.message().orEmpty().take(200)
+                    viewModel.logDiag(
+                        "JS_${level.name}",
+                        "$safeSrc:${consoleMessage.lineNumber()} | $rawMsg"
+                    )
+                }
+            }
+            return super.onConsoleMessage(consoleMessage)
         }
 
         override fun onCreateWindow(

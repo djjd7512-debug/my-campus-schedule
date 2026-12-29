@@ -14,6 +14,7 @@ import com.personal.campus.schedule.data.local.entity.OverrideOperation
 import com.personal.campus.schedule.data.local.entity.SessionSource
 import com.personal.campus.schedule.domain.model.ImportCourseCandidate
 import com.personal.campus.schedule.domain.model.ImportPreviewResult
+import com.personal.campus.schedule.ui.importer.buildStandardMobileUserAgent
 import com.personal.campus.schedule.util.WeekMaskUtils
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -46,6 +47,26 @@ class JwxtSyncFlowTest {
         assertFalse("Must never contain xhid value", exported.contains("998877"))
         assertTrue("Should preserve sanitized host and path", exported.contains("https://auth.ccsut.cn/backstage/cas/login"))
         assertTrue("Should contain redacted marker", exported.contains("[REDACTED]"))
+    }
+
+    @Test
+    fun standardMobileUserAgentStripsWebViewMarkers() {
+        val rawWebViewUa = "Mozilla/5.0 (Linux; Android 14; Pixel 8 Build/AP2A; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/126.0.6478.122 Mobile Safari/537.36"
+        val cleaned = buildStandardMobileUserAgent(rawWebViewUa)
+        assertFalse("Should remove wv marker", cleaned.contains("; wv)"))
+        assertFalse("Should remove Version/4.0 marker", cleaned.contains("Version/4.0"))
+        assertTrue("Should preserve Chrome Mobile UA", cleaned.contains("Chrome/126.0.6478.122 Mobile Safari/537.36"))
+    }
+
+    @Test
+    fun consoleErrorLoggingRedactsSensitiveValues() {
+        val log = SyncDiagnosticLog()
+        log.record("JS_ERROR", "https://auth.ccsut.cn/backstage/cas/login?ticket=SECRET123:42 | Failed csrf=abc999 password=pass1")
+        val text = log.exportText()
+        assertFalse(text.contains("SECRET123"))
+        assertFalse(text.contains("abc999"))
+        assertFalse(text.contains("pass1"))
+        assertTrue(text.contains("https://auth.ccsut.cn/backstage/cas/login"))
     }
 
     @Test

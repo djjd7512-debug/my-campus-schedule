@@ -59,14 +59,14 @@ gradle testDebugUnitTest --rerun-tasks --console=plain \
 
 ---
 
-## 4. 尚未验证的项目（受当前无真机/模拟器环境限制）
+## 4. 尚未完成的真机专项验收项
 
-当前开发环境无连接的物理 Android 设备与 Android Emulator (AVD)，因此以下**运行时/UI 交互项目尚未完成真机实测**，需在将 APK 安装到 Android 手机后完成人工验收：
+以下依赖**物理真机与真实桌面环境**的交互项目尚未在实体手机上完成实测（注：APK 安装、冷启动、浅/深色渲染及 WebView 认证页展示已在本地 API 35 官方模拟器完成验证，详见第 6.2 节）：
 
-- [ ] APK 在真实 Android 设备（Android 8.0–15）上的安装、冷启动与页面滑动流畅度；
+- [ ] APK 在真实物理手机（Android 8.0–15，含厂商 ROM）上的安装、流畅度与手势导航适配；
 - [ ] SAF 系统文件选择器在不同品牌手机（小米/华为/OPPO/vivo/原生 Android）上选择本地 `.xlsx`/`.xls` 文件的交互体验；
-- [ ] Room 数据库在应用强杀退出、手机重启后的实际持久化表现；
-- [ ] 课程编辑表单弹窗（键盘弹出避让、周次网格点选、单周/全周修改后界面刷新）的实际交互；
+- [ ] Room 数据库在真机应用强杀退出、手机重启后的实际持久化表现；
+- [ ] 课程编辑表单弹窗（实体输入法弹出避让、周次网格点选、单周/全周修改后界面刷新）的实际交互；
 - [ ] 桌面小组件（小尺寸「下一节课」与中尺寸「今日课表」）在真实桌面启动器上的添加、缩放、深浅色外观、点击跳转以及跨日 `00:05` 自动刷新效果；
 - [ ] 深色模式/浅色模式切换时各页面在实体屏幕上的视觉对比度检查。
 
@@ -81,7 +81,7 @@ gradle testDebugUnitTest --rerun-tasks --console=plain \
 
 ## 6. V1.1 在线同步验证版（预验证阶段）测试记录
 
-> **重要声明**：V1.1 在线同步功能目前处于**真机兼容预验证阶段**。在真实安卓手机完成学校统一身份认证、滑块验证、aTrust 网关跳转与真实课表导出联调前，**不将在线同步功能标记为测试通过**。
+> **重要声明**：V1.1 在线同步功能目前处于**模拟器渲染验证完成 + 真机账号联调待实测阶段**。在真实安卓手机完成学校统一身份认证（真实账号/密码/短信验证码/滑块）、aTrust 网关已登录会话跳转与真实课表导出联调前，**不将在线同步功能标记为完整测试通过**。
 
 ### 6.1 V1.1 已通过的自动化与构建验证
 
@@ -89,16 +89,27 @@ gradle testDebugUnitTest --rerun-tasks --console=plain \
 | --- | --- | --- |
 | V1.0 基线 Git 标签 | **PASS** | 已在提交 `1992af8` 创建附注标签 `v1.0.0`，V1.1 保持包名 `com.personal.campus.schedule` 与签名一致、升级至 `versionCode=2 / versionName=1.1.0` |
 | V1.0 回归单元测试（含两份真实课表样本） | **PASS** | 16/16 全部通过，V1.0 解析器、周次计算、非破坏性编辑与冲突处理零回归 |
-| V1.1 新增单元测试（`JwxtSyncFlowTest`） | **PASS** | 7/7 全部通过（合计 **23/23 通过**）：覆盖脱敏日志防泄漏（验证密码/账号/Cookie/Token/Query/xhid 均被清除）、域名与快捷入口回退策略、`getXlzc` `ret==0` 严格校验、RFC 5987 文件名提取、`queryKbForXsd`/`getZclistByXnxq`/`sdpkkbList` 解析、下载返回登录 HTML 拦截与临时文件强制清理、首次同步/覆盖保护/冲突确认策略 |
-| V1.1 Debug / Release APK 构建与 LintVital | **PASS** | `app-debug.apk`（18,199,928 B）、`app-release.apk`（1,822,285 B / 1.74 MB），`proguard-rules.pro` 已保留 `@JavascriptInterface` 桥接方法，仅新增 `android.permission.INTERNET` 权限 |
+| V1.1 新增单元测试（`JwxtSyncFlowTest`） | **PASS** | 9/9 全部通过（合计 **25/25 通过**）：覆盖脱敏日志防泄漏（含 JS Console 错误中的凭据/Cookie/Token/Query/xhid 脱敏）、标准移动端 UA 清洗（移除 `; wv)` 与 `Version/x.x`）、域名与快捷入口回退策略、`getXlzc` `ret==0` 严格校验、RFC 5987 文件名提取、`queryKbForXsd`/`getZclistByXnxq`/`sdpkkbList` 解析、下载返回登录 HTML 拦截与临时文件强制清理、首次同步/覆盖保护/冲突确认策略 |
+| V1.1 Debug / Release APK 构建与 LintVital | **PASS** | `app-debug.apk`（18,339,683 B / 17.49 MB）、`app-release.apk`（1,822,285 B / 1.74 MB），`proguard-rules.pro` 已保留 `@JavascriptInterface` 桥接方法，仅新增 `android.permission.INTERNET` 权限，0 编译告警，`:app:lintVitalRelease` 通过 |
 
-### 6.2 V1.1 ⏳ 待真机实测项目（尚未通过验证）
+### 6.2 轻量化官方 Android Emulator + ADB 自动化验证（已执行并通过）
 
-以下真机兼容与端到端联调项**尚未验证**，需用户在真实安卓手机安装本次测试 APK 后手工验证，并通过同步页右上角「脱敏诊断日志（虫子图标）」一键复制日志反馈：
+已在本机独立工具链目录配置轻量化官方 AOSP Android 15 虚拟设备（`campus_api35_lite`，WHPX 硬件加速，1536 MB 内存，无 Google Play 冗余镜像，未修改 BIOS 或系统权限），并通过 ADB 完成以下实测验证：
 
-- [ ] **⏳ 待真机验证**：`auth.ccsut.cn` 统一身份认证（账号密码 / 短信验证码 / 滑块验证）在 Android WebView 中的渲染与交互兼容性；
-- [ ] **⏳ 待真机验证**：深信服 aTrust 网关（`zts.ccsut.cn`）在 WebView 内的跳转、设备/环境校验及 Cookie 保持；
+| 验证项 | 验证方式（ADB / 模拟器） | 结果 | 实测结论 |
+| --- | --- | --- | --- |
+| Release APK 安装与冷启动 | `adb install -r app-release.apk` + `adb shell am start` | **PASS** | 安装成功，冷启动直接进入周课表首页，无崩溃（Logcat 仅见常规模拟器 EGL/HWUI 提示） |
+| 认证跳转链实测 | 自动点击「同步课表」观察 WebView 跳转与脱敏诊断日志 | **PASS** | 自动完成 `tls.ccsut.cn` → `zts.ccsut.cn` → `auth.ccsut.cn/backstage/cas/login` 跳转并准确进入 `AWAITING_USER_AUTH` 状态 |
+| 登录表单空白修复验证（浅色 + 深色模式） | `cmd uimode night no/yes` + `screencap` 逐项视觉核对 | **PASS** | 修复 `WebView` `MATCH_PARENT` 布局参数、关闭 Android 13+ 算法强暗（`isAlgorithmicDarkeningAllowed = false`）、清洗 `; wv)` UA 标记、启用 `MIXED_CONTENT_COMPATIBILITY_MODE`（保持严格校验证书）及 `.navigationBarsPadding()` 后，学校徽标、背景图、`扫码登录 / 密码登录 / 验证码登录` 全部标签与输入框均清晰完整渲染，底部说明文字不再与导航栏重叠 |
+| 脱敏诊断与渲染探针 | 点击顶部诊断图标与「采集渲染」按钮 | **PASS** | 正常捕获主页面与子资源网络/HTTP 错误、脱敏 JS 控制台错误（已捕获 `zts.ccsut.cn` 跳转前无害的 Promise rejection），且日志中零凭据/Cookie/Token/Query 泄漏 |
+
+### 6.3 V1.1 ⏳ 待真机实测项目（尚未通过验证）
+
+以下涉及真实学校账号与滑块验证的真机联调项**尚未验证**，需用户在真实安卓手机安装本次更新后的 APK 后手工验证；如遇异常可通过同步页右上角「脱敏诊断日志（虫子图标）」点击「采集渲染」并复制日志反馈：
+
+- [ ] **⏳ 待真机验证**：在真实手机（含厂商定制 WebView 内核与手势导航）上确认 `auth.ccsut.cn` 登录表单渲染及滑块验证码（TianAiCaptcha）拖拽交互；
+- [ ] **⏳ 待真机验证**：使用本人学校账号完成密码/短信验证码 + 滑块登录后，深信服 aTrust 网关（`zts.ccsut.cn`）在 WebView 内的跳转、设备校验及 Cookie 保持；
 - [ ] **⏳ 待真机验证**：登录完成后从 `ehall.ccsut.cn` 自动跳转至 `tls.ccsut.cn` 并通过同源 `getXlzc (ret == 0)` 确认会话；
-- [ ] **⏳ 待真机验证**：自动定位 `queryKbForXsd` 并触发官方 Excel 导出 / 同源 `fetch(..., { credentials: 'include' })` 下载衔接；
+- [ ] **⏳ 待真机验证**：自动定位 `queryKbForXsd` 并触发官方 Excel 导出 / 同源 `fetch(..., { credentials: 'include' })` 下载衔接及导入预览；
 - [ ] **⏳ 待真机验证**：会话复用（退出同步页后再次点击「同步课表」是否免重复登录直接同步）；
 - [ ] **⏳ 待真机验证**：当学校页面限制自动导出时，降级至同源接口 / 手动导出 / 系统浏览器 / 本地 Excel 导入的可用性。
