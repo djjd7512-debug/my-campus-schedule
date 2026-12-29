@@ -3,7 +3,6 @@ package com.personal.campus.schedule.ui.importer
 import android.app.DatePickerDialog
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -14,12 +13,16 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.CalendarMonth
@@ -29,22 +32,14 @@ import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.WarningAmber
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
-import androidx.compose.material3.Surface
+import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -56,11 +51,18 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.personal.campus.schedule.domain.model.ImportCourseCandidate
 import com.personal.campus.schedule.domain.model.ImportMode
+import com.personal.campus.schedule.ui.components.GlassSurfaceStyle
+import com.personal.campus.schedule.ui.components.LiquidGlassBadge
+import com.personal.campus.schedule.ui.components.LiquidGlassButton
+import com.personal.campus.schedule.ui.components.LiquidGlassChip
+import com.personal.campus.schedule.ui.components.LiquidGlassCircleButton
+import com.personal.campus.schedule.ui.components.LiquidGlassDivider
+import com.personal.campus.schedule.ui.components.LiquidGlassSurface
+import com.personal.campus.schedule.ui.theme.LocalLiquidGlassColors
 import com.personal.campus.schedule.util.DateTimeUtils
 import com.personal.campus.schedule.util.WeekMaskUtils
 import java.time.LocalDate
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ImportScreen(
     viewModel: ImportViewModel,
@@ -70,6 +72,7 @@ fun ImportScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val glassColors = LocalLiquidGlassColors.current
 
     val openDocLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -79,27 +82,62 @@ fun ImportScreen(
         }
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
-        TopAppBar(
-            title = { Text("导入课表", fontWeight = FontWeight.SemiBold) },
-            navigationIcon = {
-                IconButton(onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")
-                }
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .navigationBarsPadding()
+    ) {
+        // Floating Liquid Glass Header
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            LiquidGlassCircleButton(
+                icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                contentDescription = "返回",
+                onClick = onBack
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = if (state.preview == null) "导入课表" else "确认导入预览",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = glassColors.textPrimary
+                )
+                Text(
+                    text = if (state.preview == null) "在线教务同步或本地 Excel 文件" else "核对课程与开学日期后写入本地",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = glassColors.textSecondary
+                )
             }
-        )
+        }
 
         if (state.isParsing || state.isCommitting) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                LiquidGlassSurface(
+                    shape = RoundedCornerShape(26.dp),
+                    style = GlassSurfaceStyle.ELEVATED,
+                    elevation = 12.dp,
+                    contentPadding = PaddingValues(horizontal = 28.dp, vertical = 24.dp)
                 ) {
-                    CircularProgressIndicator()
-                    Text(
-                        text = if (state.isParsing) "正在解析 Excel 课表..." else "正在写入本地数据库...",
-                        style = MaterialTheme.typography.bodyMedium
-                    )
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            color = glassColors.accent,
+                            strokeWidth = 2.6.dp,
+                            modifier = Modifier.size(32.dp)
+                        )
+                        Text(
+                            text = if (state.isParsing) "正在解析 Excel 课表…" else "正在安全写入本地数据库…",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = glassColors.textPrimary
+                        )
+                    }
                 }
             }
             return@Column
@@ -110,84 +148,94 @@ fun ImportScreen(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                // Primary V1.1 Online JWXT Import Card
-                Card(
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f))
+                // Primary Online JWXT Sync Card
+                LiquidGlassSurface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(24.dp),
+                    style = GlassSurfaceStyle.TINTED_ACCENT,
+                    elevation = 10.dp,
+                    contentPadding = PaddingValues(18.dp)
                 ) {
-                    Column(
-                        modifier = Modifier.padding(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
                             Icon(
                                 Icons.Rounded.Language,
                                 contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary
+                                tint = glassColors.accent,
+                                modifier = Modifier.size(20.dp)
                             )
-                            Spacer(modifier = Modifier.width(8.dp))
                             Text(
                                 text = "从长沙工业学院教务系统在线导入",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold
+                                style = MaterialTheme.typography.titleMedium,
+                                color = glassColors.textPrimary
                             )
                         }
                         Text(
-                            text = "• 打开官方融合门户（ehall.ccsut.cn），由您本人完成身份验证后进入教务系统「我的课表」。\n" +
-                                "• 点击页面官方「导出」按钮下载 Excel，应用自动解析并进入预览确认。\n" +
-                                "• 不记录密码/验证码，不绕过认证，临时下载文件处理完毕后自动清理。",
+                            text = "• 打开官方认证与教务系统页面，由您本人完成身份验证并进入「我的课表」。\n" +
+                                "• 点击页面官方「导出」下载 Excel，应用将自动接管解析并进入预览确认。\n" +
+                                "• 不记录密码与验证码，临时下载文件处理完毕后自动清理。",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurface
+                            color = glassColors.textSecondary
                         )
-                        Button(
+                        Spacer(modifier = Modifier.height(2.dp))
+                        LiquidGlassButton(
+                            text = "同步课表（教务在线）",
+                            icon = Icons.Rounded.Language,
+                            primary = true,
+                            height = 46.dp,
                             onClick = {
                                 viewModel.clearError()
                                 onOpenJwxtOnlineImport()
                             },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp),
-                            shape = RoundedCornerShape(12.dp)
-                        ) {
-                            Icon(Icons.Rounded.Language, contentDescription = null)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("同步课表（教务在线）")
-                        }
+                            modifier = Modifier.fillMaxWidth()
+                        )
                     }
                 }
 
-                // Permanent Backup: Local Excel Import Card
-                Card(
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+                // Permanent Offline Backup: Local Excel Card
+                LiquidGlassSurface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(24.dp),
+                    style = GlassSurfaceStyle.CARD,
+                    elevation = 6.dp,
+                    contentPadding = PaddingValues(18.dp)
                 ) {
-                    Column(
-                        modifier = Modifier.padding(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
                             Icon(
                                 Icons.Rounded.Info,
                                 contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary
+                                tint = glassColors.accentSecondary,
+                                modifier = Modifier.size(20.dp)
                             )
-                            Spacer(modifier = Modifier.width(8.dp))
                             Text(
                                 text = "本地 Excel 文件导入（永久离线备用）",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold
+                                style = MaterialTheme.typography.titleMedium,
+                                color = glassColors.textPrimary
                             )
                         }
                         Text(
                             text = "• 通过系统文件选择器读取已保存的 .xlsx 或 .xls 课表文件，无需联网与存储权限。\n" +
-                                "• 支持合并单元格、单格多课、连续节次及单双周/不连续周次识别。",
+                                "• 支持合并单元格、单格多课、连续节次及单双周 / 不连续周次精准识别。",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = glassColors.textSecondary
                         )
-                        OutlinedButton(
+                        Spacer(modifier = Modifier.height(2.dp))
+                        LiquidGlassButton(
+                            text = "选择本地 Excel 文件 (.xlsx / .xls)",
+                            icon = Icons.Rounded.FileUpload,
+                            primary = false,
+                            height = 46.dp,
                             onClick = {
                                 openDocLauncher.launch(
                                     arrayOf(
@@ -197,109 +245,106 @@ fun ImportScreen(
                                     )
                                 )
                             },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(46.dp),
-                            shape = RoundedCornerShape(12.dp)
-                        ) {
-                            Icon(Icons.Rounded.FileUpload, contentDescription = null)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("选择本地 Excel 文件 (.xlsx / .xls)")
-                        }
+                            modifier = Modifier.fillMaxWidth()
+                        )
                     }
                 }
 
                 state.errorMessage?.let { err ->
-                    Surface(
-                        color = MaterialTheme.colorScheme.errorContainer,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
+                    LiquidGlassSurface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(18.dp),
+                        style = GlassSurfaceStyle.ERROR_SOFT,
+                        elevation = 2.dp,
+                        contentPadding = PaddingValues(14.dp)
                     ) {
                         Row(
-                            modifier = Modifier.padding(14.dp),
                             verticalAlignment = Alignment.Top,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Icon(
                                 Icons.Rounded.ErrorOutline,
                                 contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onErrorContainer
+                                tint = glassColors.error,
+                                modifier = Modifier.size(18.dp)
                             )
                             Text(
                                 text = err,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onErrorContainer
+                                color = glassColors.error
                             )
                         }
                     }
                 }
 
                 state.commitSummary?.let { summary ->
-                    Surface(
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
+                    LiquidGlassSurface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(18.dp),
+                        style = GlassSurfaceStyle.TINTED_ACCENT,
+                        elevation = 2.dp,
+                        contentPadding = PaddingValues(14.dp)
                     ) {
                         Row(
-                            modifier = Modifier.padding(14.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Icon(
                                 Icons.Rounded.CheckCircle,
                                 contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onPrimaryContainer
+                                tint = glassColors.accent,
+                                modifier = Modifier.size(18.dp)
                             )
                             Text(
                                 text = "导入成功：新增 ${summary.insertedCount} 条排课，跳过重复 ${summary.skippedDuplicateCount} 条。",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                                style = MaterialTheme.typography.bodySmall,
+                                color = glassColors.textPrimary
                             )
                         }
                     }
                 }
             }
         } else {
-            // Unified Preview & Confirmation mode (for both Online JWXT and Local Excel)
+            // Unified Preview & Confirmation Mode
             LazyColumn(
                 modifier = Modifier.weight(1f),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 item(key = "summary") {
-                    Card(
-                        shape = RoundedCornerShape(14.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
+                    LiquidGlassSurface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(22.dp),
+                        style = GlassSurfaceStyle.TINTED_ACCENT,
+                        elevation = 8.dp,
+                        contentPadding = PaddingValues(16.dp)
                     ) {
-                        Column(
-                            modifier = Modifier.padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                             Text(
-                                text = "文件：${preview.fileName}",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                                text = preview.fileName,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = glassColors.textPrimary
                             )
                             Text(
                                 text = "解析到 ${preview.candidates.size} 条课程安排" +
                                     if (preview.duplicateCount > 0) "（其中 ${preview.duplicateCount} 条已存在）" else "",
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                                fontWeight = FontWeight.Medium,
+                                color = glassColors.accent
                             )
                             preview.detectedSemesterName?.let { semName ->
                                 Text(
                                     text = "识别学期：$semName · 最大周次：第 ${preview.detectedMaxWeek} 周",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                    color = glassColors.textSecondary
                                 )
                             }
                             preview.sheetRemark?.let { remark ->
-                                Spacer(modifier = Modifier.height(4.dp))
+                                Spacer(modifier = Modifier.height(2.dp))
                                 Text(
                                     text = "表格备注：$remark",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                                    color = glassColors.textSecondary
                                 )
                             }
                         }
@@ -308,26 +353,24 @@ fun ImportScreen(
 
                 state.confirmationDecision?.takeIf { it.reasons.isNotEmpty() }?.let { decision ->
                     item(key = "sync-confirm-reasons") {
-                        Surface(
-                            color = MaterialTheme.colorScheme.secondaryContainer,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.fillMaxWidth()
+                        LiquidGlassSurface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(18.dp),
+                            style = GlassSurfaceStyle.CARD,
+                            elevation = 4.dp,
+                            contentPadding = PaddingValues(14.dp)
                         ) {
-                            Column(
-                                modifier = Modifier.padding(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Text(
                                     text = "同步确认提示",
                                     style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                                    color = glassColors.accent
                                 )
                                 decision.reasons.forEach { r ->
                                     Text(
                                         text = "• $r",
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                                        color = glassColors.textSecondary
                                     )
                                 }
                             }
@@ -337,34 +380,33 @@ fun ImportScreen(
 
                 if (preview.warnings.isNotEmpty()) {
                     item(key = "warnings") {
-                        Surface(
-                            color = MaterialTheme.colorScheme.errorContainer,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.fillMaxWidth()
+                        LiquidGlassSurface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(18.dp),
+                            style = GlassSurfaceStyle.ERROR_SOFT,
+                            elevation = 2.dp,
+                            contentPadding = PaddingValues(14.dp)
                         ) {
-                            Column(
-                                modifier = Modifier.padding(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Icon(
                                         Icons.Rounded.WarningAmber,
                                         contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onErrorContainer,
-                                        modifier = Modifier.size(18.dp)
+                                        tint = glassColors.error,
+                                        modifier = Modifier.size(16.dp)
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(
                                         text = "解析提示 (${preview.warnings.size})",
                                         style = MaterialTheme.typography.labelLarge,
-                                        color = MaterialTheme.colorScheme.onErrorContainer
+                                        color = glassColors.error
                                     )
                                 }
                                 preview.warnings.forEach { w ->
                                     Text(
                                         text = "• $w",
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onErrorContainer
+                                        color = glassColors.error
                                     )
                                 }
                             }
@@ -372,46 +414,55 @@ fun ImportScreen(
                     }
                 }
 
-                // Step 7: Confirm semester start date & import strategy
                 item(key = "options") {
-                    Card(
-                        shape = RoundedCornerShape(14.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+                    LiquidGlassSurface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(22.dp),
+                        style = GlassSurfaceStyle.CARD,
+                        elevation = 5.dp,
+                        contentPadding = PaddingValues(14.dp)
                     ) {
-                        Column(modifier = Modifier.padding(12.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(
                                 text = "导入策略",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.padding(bottom = 6.dp)
+                                style = MaterialTheme.typography.titleSmall,
+                                color = glassColors.textPrimary
                             )
                             ImportMode.entries.forEach { mode ->
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clip(RoundedCornerShape(8.dp))
+                                        .clip(RoundedCornerShape(12.dp))
                                         .clickable { viewModel.selectImportMode(mode) }
                                         .padding(vertical = 4.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     RadioButton(
                                         selected = state.importMode == mode,
-                                        onClick = { viewModel.selectImportMode(mode) }
+                                        onClick = { viewModel.selectImportMode(mode) },
+                                        colors = RadioButtonDefaults.colors(
+                                            selectedColor = glassColors.accent,
+                                            unselectedColor = glassColors.textTertiary
+                                        )
                                     )
                                     Column {
-                                        Text(mode.label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
                                         Text(
-                                            mode.description,
+                                            text = mode.label,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.Medium,
+                                            color = glassColors.textPrimary
+                                        )
+                                        Text(
+                                            text = mode.description,
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            color = glassColors.textSecondary
                                         )
                                     }
                                 }
                             }
 
-                            HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+                            LiquidGlassDivider(modifier = Modifier.padding(vertical = 6.dp))
 
-                            // Confirm semester first-week Monday directly in preview
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -421,15 +472,19 @@ fun ImportScreen(
                                     Text(
                                         text = "学期起始日期（第一周周一）",
                                         style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.SemiBold
+                                        color = glassColors.textPrimary
                                     )
                                     Text(
                                         text = state.confirmedStartDateIso.ifBlank { "未设置" },
                                         style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.primary
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = glassColors.accent
                                     )
                                 }
-                                TextButton(
+                                LiquidGlassChip(
+                                    text = "修改日期",
+                                    leadingIcon = Icons.Rounded.CalendarMonth,
+                                    selected = true,
                                     onClick = {
                                         val parsed = DateTimeUtils.parseDate(state.confirmedStartDateIso)
                                             ?: LocalDate.now()
@@ -444,31 +499,28 @@ fun ImportScreen(
                                             parsed.dayOfMonth
                                         ).show()
                                     }
-                                ) {
-                                    Icon(
-                                        Icons.Rounded.CalendarMonth,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text("修改日期")
-                                }
+                                )
                             }
 
                             if (preview.detectedSemesterName != null) {
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clickable { viewModel.setApplyDetectedSemesterMeta(!state.applyDetectedSemesterMeta) },
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable {
+                                            viewModel.setApplyDetectedSemesterMeta(!state.applyDetectedSemesterMeta)
+                                        },
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Checkbox(
                                         checked = state.applyDetectedSemesterMeta,
-                                        onCheckedChange = { viewModel.setApplyDetectedSemesterMeta(it) }
+                                        onCheckedChange = { viewModel.setApplyDetectedSemesterMeta(it) },
+                                        colors = CheckboxDefaults.colors(checkedColor = glassColors.accent)
                                     )
                                     Text(
                                         text = "同步更新当前学期名称（${preview.detectedSemesterName}）",
-                                        style = MaterialTheme.typography.bodySmall
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = glassColors.textSecondary
                                     )
                                 }
                             }
@@ -478,36 +530,45 @@ fun ImportScreen(
 
                 item(key = "preview-title") {
                     Text(
-                        text = "课程预览列表",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        text = "课程预览列表 (${preview.candidates.size})",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = glassColors.textPrimary,
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
                     )
                 }
 
                 items(preview.candidates) { item ->
-                    CandidatePreviewRow(item)
+                    CandidatePreviewGlassRow(item)
                 }
             }
 
-            HorizontalDivider()
-            Row(
+            // Floating Frosted Bottom Confirmation Bar
+            LiquidGlassSurface(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                shape = RoundedCornerShape(24.dp),
+                style = GlassSurfaceStyle.ELEVATED,
+                elevation = 12.dp,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
             ) {
-                OutlinedButton(
-                    onClick = { viewModel.cancelPreview() },
-                    modifier = Modifier.weight(1f)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text("取消")
-                }
-                Button(
-                    onClick = { viewModel.confirmImport(onSuccess = onImportCompleted) },
-                    enabled = preview.candidates.isNotEmpty(),
-                    modifier = Modifier.weight(1.4f)
-                ) {
-                    Text("确认导入 (${preview.candidates.size})")
+                    LiquidGlassButton(
+                        text = "取消",
+                        primary = false,
+                        onClick = { viewModel.cancelPreview() },
+                        modifier = Modifier.weight(1f)
+                    )
+                    LiquidGlassButton(
+                        text = "确认导入 (${preview.candidates.size})",
+                        primary = true,
+                        enabled = preview.candidates.isNotEmpty(),
+                        onClick = { viewModel.confirmImport(onSuccess = onImportCompleted) },
+                        modifier = Modifier.weight(1.5f)
+                    )
                 }
             }
         }
@@ -515,16 +576,16 @@ fun ImportScreen(
 }
 
 @Composable
-private fun CandidatePreviewRow(candidate: ImportCourseCandidate) {
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        tonalElevation = 1.dp,
-        modifier = Modifier.fillMaxWidth()
+private fun CandidatePreviewGlassRow(candidate: ImportCourseCandidate) {
+    val glassColors = LocalLiquidGlassColors.current
+    LiquidGlassSurface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        style = GlassSurfaceStyle.CARD,
+        elevation = 3.dp,
+        contentPadding = PaddingValues(13.dp)
     ) {
-        Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -533,35 +594,31 @@ private fun CandidatePreviewRow(candidate: ImportCourseCandidate) {
                 Text(
                     text = candidate.name,
                     style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
+                    color = glassColors.textPrimary,
                     modifier = Modifier.weight(1f)
                 )
                 if (candidate.isDuplicate) {
-                    Text(
+                    LiquidGlassBadge(
                         text = "已存在",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onTertiaryContainer,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(MaterialTheme.colorScheme.tertiaryContainer)
-                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                        tint = glassColors.accentSecondary
                     )
                 }
             }
             Text(
                 text = "${DateTimeUtils.dayOfWeekShortLabel(candidate.dayOfWeek)} 第 ${candidate.startSection}-${candidate.endSection} 节 · ${WeekMaskUtils.format(candidate.weekMask)}",
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.primary
+                fontWeight = FontWeight.Medium,
+                color = glassColors.accent
             )
             val detail = listOfNotNull(
                 candidate.teacher.takeIf { it.isNotBlank() }?.let { "教师：$it" },
                 candidate.location.takeIf { it.isNotBlank() }?.let { "地点：$it" }
-            ).joinToString("  |  ")
+            ).joinToString("  ·  ")
             if (detail.isNotEmpty()) {
                 Text(
                     text = detail,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = glassColors.textSecondary
                 )
             }
         }

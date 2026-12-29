@@ -32,6 +32,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -40,10 +41,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -87,6 +90,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -100,6 +104,15 @@ import com.personal.campus.schedule.data.importer.JwxtOnlineImportConfig
 import com.personal.campus.schedule.data.importer.JwxtPageCategory
 import com.personal.campus.schedule.data.importer.JwxtSyncStateMachine
 import com.personal.campus.schedule.data.importer.SyncStage
+import com.personal.campus.schedule.ui.components.GlassSurfaceStyle
+import com.personal.campus.schedule.ui.components.LiquidGlassBackdrop
+import com.personal.campus.schedule.ui.components.LiquidGlassButton
+import com.personal.campus.schedule.ui.components.LiquidGlassChip
+import com.personal.campus.schedule.ui.components.LiquidGlassCircleButton
+import com.personal.campus.schedule.ui.components.LiquidGlassDivider
+import com.personal.campus.schedule.ui.components.LiquidGlassSurface
+import com.personal.campus.schedule.ui.schedule.GlassSheetHandle
+import com.personal.campus.schedule.ui.theme.LocalLiquidGlassColors
 import kotlinx.coroutines.delay
 
 private const val DESKTOP_UA =
@@ -374,279 +387,343 @@ fun JwxtSyncScreen(
         wv.evaluateJavascript(js, null)
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .navigationBarsPadding()
-    ) {
-        TopAppBar(
-            navigationIcon = {
-                IconButton(onClick = onClose) {
-                    Icon(Icons.Rounded.Close, contentDescription = "关闭")
-                }
-            },
-            title = {
-                Column {
-                    Text(
-                        text = when (stage) {
-                            SyncStage.AWAITING_USER_AUTH -> "教务身份认证"
-                            SyncStage.MANUAL_ASSIST -> "教务课表（手动辅助）"
-                            else -> "同步教务课表"
-                        },
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+    val glassColors = LocalLiquidGlassColors.current
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        LiquidGlassBackdrop()
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+        ) {
+            // Liquid Glass Browser Chrome Toolbar (keeps official school webpage completely untouched)
+            LiquidGlassSurface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                shape = RoundedCornerShape(22.dp),
+                style = GlassSurfaceStyle.ELEVATED,
+                elevation = 8.dp,
+                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    LiquidGlassCircleButton(
+                        icon = Icons.Rounded.Close,
+                        contentDescription = "关闭",
+                        size = 34.dp,
+                        iconSize = 18.dp,
+                        onClick = onClose
                     )
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(horizontal = 4.dp)
                     ) {
-                        if (JwxtOnlineImportConfig.isHttpsUrl(currentUrl)) {
-                            Icon(
-                                imageVector = Icons.Rounded.Lock,
-                                contentDescription = "HTTPS",
-                                tint = if (isOfficialHost) MaterialTheme.colorScheme.primary
-                                else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(12.dp)
-                            )
-                        }
                         Text(
-                            text = displayHost + if (isOfficialHost) " · 官方域名" else "",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (isOfficialHost) MaterialTheme.colorScheme.primary
-                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                            text = when (stage) {
+                                SyncStage.AWAITING_USER_AUTH -> "教务身份认证"
+                                SyncStage.MANUAL_ASSIST -> "教务课表（手动辅助）"
+                                else -> "同步教务课表"
+                            },
+                            style = MaterialTheme.typography.titleSmall,
+                            color = glassColors.textPrimary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                    }
-                }
-            },
-            actions = {
-                IconButton(onClick = { showDiagSheet = true }) {
-                    Icon(Icons.Rounded.BugReport, contentDescription = "脱敏诊断日志")
-                }
-                IconButton(
-                    onClick = { webViewRef?.goBack() },
-                    enabled = canGoBack
-                ) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")
-                }
-                IconButton(onClick = {
-                    sslErrorMessage = null
-                    webViewRef?.reload()
-                }) {
-                    Icon(Icons.Rounded.Refresh, contentDescription = "刷新")
-                }
-                Box {
-                    IconButton(onClick = { showOverflowMenu = true }) {
-                        Icon(Icons.Rounded.MoreVert, contentDescription = "更多选项")
-                    }
-                    DropdownMenu(
-                        expanded = showOverflowMenu,
-                        onDismissRequest = { showOverflowMenu = false }
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text("查看/复制脱敏诊断日志") },
-                            leadingIcon = { Icon(Icons.Rounded.BugReport, contentDescription = null) },
-                            onClick = {
-                                showOverflowMenu = false
-                                showDiagSheet = true
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            if (JwxtOnlineImportConfig.isHttpsUrl(currentUrl)) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Lock,
+                                    contentDescription = "HTTPS",
+                                    tint = if (isOfficialHost) glassColors.accentSecondary else glassColors.textSecondary,
+                                    modifier = Modifier.size(11.dp)
+                                )
                             }
+                            Text(
+                                text = displayHost + if (isOfficialHost) " · 官方域名" else "",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (isOfficialHost) glassColors.accentSecondary else glassColors.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    LiquidGlassCircleButton(
+                        icon = Icons.Rounded.BugReport,
+                        contentDescription = "脱敏诊断日志",
+                        size = 34.dp,
+                        iconSize = 17.dp,
+                        onClick = { showDiagSheet = true }
+                    )
+                    LiquidGlassCircleButton(
+                        icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = "返回",
+                        enabled = canGoBack,
+                        size = 34.dp,
+                        iconSize = 17.dp,
+                        onClick = { webViewRef?.goBack() }
+                    )
+                    LiquidGlassCircleButton(
+                        icon = Icons.Rounded.Refresh,
+                        contentDescription = "刷新",
+                        size = 34.dp,
+                        iconSize = 17.dp,
+                        onClick = {
+                            sslErrorMessage = null
+                            webViewRef?.reload()
+                        }
+                    )
+                    Box {
+                        LiquidGlassCircleButton(
+                            icon = Icons.Rounded.MoreVert,
+                            contentDescription = "更多选项",
+                            size = 34.dp,
+                            iconSize = 17.dp,
+                            onClick = { showOverflowMenu = true }
                         )
-                        DropdownMenuItem(
-                            text = { Text("重新登录（清除会话）") },
-                            leadingIcon = { Icon(Icons.Rounded.RestartAlt, contentDescription = null) },
-                            onClick = {
-                                showOverflowMenu = false
-                                triggerRelogin()
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text(if (stage == SyncStage.MANUAL_ASSIST) "恢复自动同步" else "切换手动导出模式") },
-                            leadingIcon = { Icon(Icons.Rounded.Sync, contentDescription = null) },
-                            onClick = {
-                                showOverflowMenu = false
-                                if (stage == SyncStage.MANUAL_ASSIST) {
-                                    autoSyncEnabled = true
-                                    autoExportTriggered = false
-                                    webViewRef?.let { probeJwxtSession(it) }
-                                } else {
-                                    autoSyncEnabled = false
-                                    stage = SyncStage.MANUAL_ASSIST
-                                    statusBanner = "已切换为手动导出模式：请导航至「我的课表」并点击导出"
-                                    viewModel.logDiag("FLOW", "用户手动切换至手动导出模式")
+                        DropdownMenu(
+                            expanded = showOverflowMenu,
+                            onDismissRequest = { showOverflowMenu = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("查看/复制脱敏诊断日志") },
+                                leadingIcon = { Icon(Icons.Rounded.BugReport, contentDescription = null) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    showDiagSheet = true
                                 }
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("在系统浏览器中打开") },
-                            leadingIcon = { Icon(Icons.Rounded.OpenInBrowser, contentDescription = null) },
-                            onClick = {
-                                showOverflowMenu = false
-                                openInSystemBrowser()
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text(if (desktopMode) "切换手机版视图" else "切换桌面版视图") },
-                            leadingIcon = { Icon(Icons.Rounded.DesktopWindows, contentDescription = null) },
-                            onClick = {
-                                showOverflowMenu = false
-                                desktopMode = !desktopMode
-                                viewModel.logDiag("WEB", "切换视图 desktopMode=$desktopMode")
-                                webViewRef?.apply {
-                                    settings.userAgentString = if (desktopMode) {
-                                        DESKTOP_UA
+                            )
+                            DropdownMenuItem(
+                                text = { Text("重新登录（清除会话）") },
+                                leadingIcon = { Icon(Icons.Rounded.RestartAlt, contentDescription = null) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    triggerRelogin()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text(if (stage == SyncStage.MANUAL_ASSIST) "恢复自动同步" else "切换手动导出模式") },
+                                leadingIcon = { Icon(Icons.Rounded.Sync, contentDescription = null) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    if (stage == SyncStage.MANUAL_ASSIST) {
+                                        autoSyncEnabled = true
+                                        autoExportTriggered = false
+                                        webViewRef?.let { probeJwxtSession(it) }
                                     } else {
-                                        buildStandardMobileUserAgent(WebSettings.getDefaultUserAgent(context))
+                                        autoSyncEnabled = false
+                                        stage = SyncStage.MANUAL_ASSIST
+                                        statusBanner = "已切换为手动导出模式：请导航至「我的课表」并点击导出"
+                                        viewModel.logDiag("FLOW", "用户手动切换至手动导出模式")
                                     }
-                                    settings.loadWithOverviewMode = true
-                                    reload()
                                 }
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("改用本地 Excel 文件导入") },
-                            leadingIcon = { Icon(Icons.Rounded.FileUpload, contentDescription = null) },
-                            onClick = {
-                                showOverflowMenu = false
-                                onSwitchToLocalExcel()
-                            }
-                        )
+                            )
+                            DropdownMenuItem(
+                                text = { Text("在系统浏览器中打开") },
+                                leadingIcon = { Icon(Icons.Rounded.OpenInBrowser, contentDescription = null) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    openInSystemBrowser()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text(if (desktopMode) "切换手机版视图" else "切换桌面版视图") },
+                                leadingIcon = { Icon(Icons.Rounded.DesktopWindows, contentDescription = null) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    desktopMode = !desktopMode
+                                    viewModel.logDiag("WEB", "切换视图 desktopMode=$desktopMode")
+                                    webViewRef?.apply {
+                                        settings.userAgentString = if (desktopMode) {
+                                            DESKTOP_UA
+                                        } else {
+                                            buildStandardMobileUserAgent(WebSettings.getDefaultUserAgent(context))
+                                        }
+                                        settings.loadWithOverviewMode = true
+                                        reload()
+                                    }
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("改用本地 Excel 文件导入") },
+                                leadingIcon = { Icon(Icons.Rounded.FileUpload, contentDescription = null) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    onSwitchToLocalExcel()
+                                }
+                            )
+                        }
                     }
                 }
             }
-        )
 
-        // Stage guidance strip
-        val stageTip = when (stage) {
-            SyncStage.CHECKING_SESSION -> "正在检测已有教务会话，若有效将直接同步，无需重新登录…"
-            SyncStage.AWAITING_USER_AUTH -> "请完成学校统一身份认证（密码 / 验证码 / 滑块），认证成功后将自动同步课表"
-            SyncStage.VERIFYING_JWXT_SESSION -> "正在核验教务系统会话状态（getXlzc）…"
-            SyncStage.LOCATING_SCHEDULE -> "会话已确认，正在自动定位个人课表…"
-            SyncStage.EXPORTING_EXCEL -> "正在调用学校官方课表导出并解析 Excel…"
-            SyncStage.FALLBACK_API_SYNC -> "官方导出按钮未自动响应，正在通过同源官方课表接口获取…"
-            SyncStage.PARSING -> "正在解析与校验课表数据…"
-            SyncStage.MANUAL_ASSIST -> "手动辅助模式：请导航至「我的课表」并点击导出，系统将自动接管解析"
-        }
+            // Stage guidance glass strip
+            val stageTip = when (stage) {
+                SyncStage.CHECKING_SESSION -> "正在检测已有教务会话，若有效将直接同步…"
+                SyncStage.AWAITING_USER_AUTH -> "请完成学校统一身份认证（密码 / 验证码 / 滑块），登录后进入课表导出 Excel"
+                SyncStage.VERIFYING_JWXT_SESSION -> "正在核验教务系统会话状态（getXlzc）…"
+                SyncStage.LOCATING_SCHEDULE -> "会话已确认，正在定位个人课表…"
+                SyncStage.EXPORTING_EXCEL -> "正在获取学校官方课表导出并解析 Excel…"
+                SyncStage.FALLBACK_API_SYNC -> "官方导出按钮未自动响应，正在尝试同源官方课表接口…"
+                SyncStage.PARSING -> "正在解析与校验课表数据…"
+                SyncStage.MANUAL_ASSIST -> "手动辅助模式：请导航至「我的课表」并点击导出，系统将自动接管解析"
+            }
 
-        Surface(
-            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Text(
-                text = stageTip,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
-            )
-        }
-
-        // Quick fallback chips ONLY when in manual assist or auth stage needing portal switch
-        if (stage == SyncStage.MANUAL_ASSIST || stage == SyncStage.AWAITING_USER_AUTH) {
-            Row(
+            LiquidGlassSurface(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 12.dp, vertical = 5.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    .padding(horizontal = 10.dp),
+                shape = RoundedCornerShape(14.dp),
+                style = GlassSurfaceStyle.TINTED_ACCENT,
+                elevation = 2.dp,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
             ) {
-                AssistChip(
-                    onClick = {
-                        viewModel.logDiag("NAV", "用户点击快捷项：融合门户")
-                        webViewRef?.loadUrl(JwxtOnlineImportConfig.PORTAL_URL)
-                    },
-                    label = { Text("融合门户") }
+                Text(
+                    text = stageTip,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = glassColors.textPrimary
                 )
-                AssistChip(
-                    onClick = {
-                        viewModel.logDiag("NAV", "用户点击快捷项：教务系统")
-                        webViewRef?.loadUrl(JwxtOnlineImportConfig.JWXT_ADMIN_URL)
-                    },
-                    label = { Text("教务系统") }
-                )
-                AssistChip(
-                    onClick = {
-                        viewModel.logDiag("NAV", "用户点击快捷项：个人课表页")
-                        webViewRef?.loadUrl(JwxtSyncStateMachine.JWXT_QUERY_KB_URL)
-                    },
-                    label = { Text("个人课表") }
-                )
-                if (stage == SyncStage.MANUAL_ASSIST) {
-                    AssistChip(
+            }
+
+            // Quick glass navigation pills
+            if (stage == SyncStage.MANUAL_ASSIST || stage == SyncStage.AWAITING_USER_AUTH) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    LiquidGlassChip(
+                        text = "融合门户",
                         onClick = {
-                            val wv = webViewRef
-                            if (wv != null && JwxtOnlineImportConfig.extractDisplayHost(currentUrl) == "tls.ccsut.cn") {
-                                stage = SyncStage.FALLBACK_API_SYNC
-                                runSameOriginApiFallback(wv, viewModel)
-                            } else {
-                                statusBanner = "请先进入教务系统（tls.ccsut.cn）后再试"
+                            viewModel.logDiag("NAV", "用户点击快捷项：融合门户")
+                            webViewRef?.loadUrl(JwxtOnlineImportConfig.PORTAL_URL)
+                        }
+                    )
+                    LiquidGlassChip(
+                        text = "教务系统",
+                        onClick = {
+                            viewModel.logDiag("NAV", "用户点击快捷项：教务系统")
+                            webViewRef?.loadUrl(JwxtOnlineImportConfig.JWXT_ADMIN_URL)
+                        }
+                    )
+                    LiquidGlassChip(
+                        text = "个人课表",
+                        onClick = {
+                            viewModel.logDiag("NAV", "用户点击快捷项：个人课表页")
+                            webViewRef?.loadUrl(JwxtSyncStateMachine.JWXT_QUERY_KB_URL)
+                        }
+                    )
+                    if (stage == SyncStage.MANUAL_ASSIST) {
+                        LiquidGlassChip(
+                            text = "同源接口获取",
+                            selected = true,
+                            onClick = {
+                                val wv = webViewRef
+                                if (wv != null && JwxtOnlineImportConfig.extractDisplayHost(currentUrl) == "tls.ccsut.cn") {
+                                    stage = SyncStage.FALLBACK_API_SYNC
+                                    runSameOriginApiFallback(wv, viewModel)
+                                } else {
+                                    statusBanner = "请先进入教务系统（tls.ccsut.cn）后再试"
+                                }
                             }
-                        },
-                        label = { Text("同源接口获取") }
+                        )
+                    }
+                    LiquidGlassChip(
+                        text = "系统浏览器",
+                        onClick = { openInSystemBrowser() }
                     )
                 }
-                AssistChip(
-                    onClick = { openInSystemBrowser() },
-                    label = { Text("系统浏览器") }
+            } else {
+                Spacer(modifier = Modifier.height(6.dp))
+            }
+
+            if (pageProgress in 1..99) {
+                LinearProgressIndicator(
+                    progress = { pageProgress / 100f },
+                    color = glassColors.accent,
+                    trackColor = glassColors.divider,
+                    modifier = Modifier.fillMaxWidth().height(2.5.dp)
                 )
             }
-        }
 
-        if (pageProgress in 1..99) {
-            LinearProgressIndicator(
-                progress = { pageProgress / 100f },
-                modifier = Modifier.fillMaxWidth()
-            )
-        }
-
-        // SSL error banner
-        sslErrorMessage?.let { msg ->
-            Surface(color = MaterialTheme.colorScheme.errorContainer, modifier = Modifier.fillMaxWidth()) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+            // SSL error banner
+            sslErrorMessage?.let { msg ->
+                LiquidGlassSurface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    style = GlassSurfaceStyle.ERROR_SOFT,
+                    elevation = 2.dp,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
                 ) {
-                    Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = MaterialTheme.colorScheme.onErrorContainer, modifier = Modifier.size(18.dp))
-                    Text(msg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onErrorContainer, modifier = Modifier.weight(1f))
-                    TextButton(onClick = { openInSystemBrowser() }) { Text("系统浏览器") }
-                }
-            }
-        }
-
-        // Download / parse error banner
-        state.errorMessage?.let { err ->
-            Surface(color = MaterialTheme.colorScheme.errorContainer, modifier = Modifier.fillMaxWidth()) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(Icons.Rounded.ErrorOutline, contentDescription = null, tint = MaterialTheme.colorScheme.onErrorContainer, modifier = Modifier.size(18.dp))
-                    Text(err, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onErrorContainer, modifier = Modifier.weight(1f))
-                    if (state.requiresRelogin) {
-                        TextButton(onClick = { triggerRelogin() }) { Text("重新登录") }
-                    } else {
-                        TextButton(onClick = { viewModel.clearError() }) { Text("关闭") }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = glassColors.error, modifier = Modifier.size(17.dp))
+                        Text(msg, style = MaterialTheme.typography.bodySmall, color = glassColors.error, modifier = Modifier.weight(1f))
+                        TextButton(onClick = { openInSystemBrowser() }) { Text("系统浏览器") }
                     }
                 }
             }
-        }
 
-        // Info banner
-        statusBanner?.let { info ->
-            Surface(color = MaterialTheme.colorScheme.secondaryContainer, modifier = Modifier.fillMaxWidth()) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
+            // Download / parse error banner
+            state.errorMessage?.let { err ->
+                LiquidGlassSurface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    style = GlassSurfaceStyle.ERROR_SOFT,
+                    elevation = 2.dp,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
                 ) {
-                    Text(info, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSecondaryContainer, modifier = Modifier.weight(1f))
-                    TextButton(onClick = { statusBanner = null }) { Text("知道了") }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Rounded.ErrorOutline, contentDescription = null, tint = glassColors.error, modifier = Modifier.size(17.dp))
+                        Text(err, style = MaterialTheme.typography.bodySmall, color = glassColors.error, modifier = Modifier.weight(1f))
+                        if (state.requiresRelogin) {
+                            TextButton(onClick = { triggerRelogin() }) { Text("重新登录") }
+                        } else {
+                            TextButton(onClick = { viewModel.clearError() }) { Text("关闭") }
+                        }
+                    }
                 }
             }
-        }
+
+            // Info banner
+            statusBanner?.let { info ->
+                LiquidGlassSurface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    style = GlassSurfaceStyle.CARD,
+                    elevation = 2.dp,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(info, style = MaterialTheme.typography.bodySmall, color = glassColors.textPrimary, modifier = Modifier.weight(1f))
+                        TextButton(onClick = { statusBanner = null }) { Text("知道了") }
+                    }
+                }
+            }
 
         // WebView + Native Semi-Auto Progress Overlay during non-interactive sync phases
         val showAutoOverlay = state.isParsing || stage in setOf(
@@ -820,44 +897,59 @@ fun JwxtSyncScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.92f)),
+                        .background(glassColors.canvasMid.copy(alpha = 0.88f)),
                     contentAlignment = Alignment.Center
                 ) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 32.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                    LiquidGlassSurface(
+                        modifier = Modifier.padding(horizontal = 28.dp),
+                        shape = RoundedCornerShape(26.dp),
+                        style = GlassSurfaceStyle.ELEVATED,
+                        elevation = 14.dp,
+                        contentPadding = PaddingValues(horizontal = 24.dp, vertical = 24.dp)
                     ) {
-                        CircularProgressIndicator()
-                        Text(
-                            text = when (stage) {
-                                SyncStage.CHECKING_SESSION -> "正在检测登录状态…"
-                                SyncStage.VERIFYING_JWXT_SESSION -> "正在核验教务会话…"
-                                SyncStage.LOCATING_SCHEDULE -> "正在自动定位个人课表…"
-                                SyncStage.EXPORTING_EXCEL -> "正在调用官方课表导出…"
-                                SyncStage.FALLBACK_API_SYNC -> "正在读取教务课表数据…"
-                                else -> "正在解析与校验课表…"
-                            },
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            text = "如长时间停留或页面弹出额外验证，可随时切换手动操作或查看脱敏日志",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            OutlinedButton(
-                                onClick = {
-                                    autoSyncEnabled = false
-                                    stage = SyncStage.MANUAL_ASSIST
-                                    viewModel.logDiag("FLOW", "用户从加载遮罩切换为手动操作")
-                                }
-                            ) {
-                                Text("切换手动操作")
-                            }
-                            TextButton(onClick = { showDiagSheet = true }) {
-                                Text("查看脱敏日志")
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                color = glassColors.accent,
+                                strokeWidth = 2.6.dp,
+                                modifier = Modifier.size(32.dp)
+                            )
+                            Text(
+                                text = when (stage) {
+                                    SyncStage.CHECKING_SESSION -> "正在检测登录状态…"
+                                    SyncStage.VERIFYING_JWXT_SESSION -> "正在核验教务会话…"
+                                    SyncStage.LOCATING_SCHEDULE -> "正在定位个人课表…"
+                                    SyncStage.EXPORTING_EXCEL -> "正在获取官方课表导出…"
+                                    SyncStage.FALLBACK_API_SYNC -> "正在读取教务课表数据…"
+                                    else -> "正在解析与校验课表…"
+                                },
+                                style = MaterialTheme.typography.titleMedium,
+                                color = glassColors.textPrimary
+                            )
+                            Text(
+                                text = "如长时间停留或页面需要额外交互，可随时切换手动操作或查看脱敏日志",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = glassColors.textSecondary
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                LiquidGlassButton(
+                                    text = "手动操作",
+                                    primary = false,
+                                    height = 38.dp,
+                                    onClick = {
+                                        autoSyncEnabled = false
+                                        stage = SyncStage.MANUAL_ASSIST
+                                        viewModel.logDiag("FLOW", "用户从加载遮罩切换为手动操作")
+                                    }
+                                )
+                                LiquidGlassButton(
+                                    text = "脱敏日志",
+                                    primary = false,
+                                    height = 38.dp,
+                                    onClick = { showDiagSheet = true }
+                                )
                             }
                         }
                     }
@@ -865,15 +957,21 @@ fun JwxtSyncScreen(
             }
         }
     }
+    }
 
     // Sanitized Diagnostic Log BottomSheet
     if (showDiagSheet) {
         var diagRefreshTick by remember { mutableIntStateOf(0) }
         val events = remember(diagRefreshTick, showDiagSheet) { viewModel.diagnosticLog.snapshot() }
-        ModalBottomSheet(onDismissRequest = {
-            showDiagSheet = false
-            copiedNotice = false
-        }) {
+        ModalBottomSheet(
+            onDismissRequest = {
+                showDiagSheet = false
+                copiedNotice = false
+            },
+            containerColor = glassColors.sheetFillTop,
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+            dragHandle = { GlassSheetHandle() }
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -890,53 +988,62 @@ fun JwxtSyncScreen(
                         Text(
                             text = "脱敏诊断日志 (${events.size})",
                             style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
+                            color = glassColors.textPrimary
                         )
                         Text(
                             text = "不含账号、密码、验证码、Cookie 与 Token",
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = glassColors.textSecondary
                         )
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        OutlinedButton(
+                        LiquidGlassButton(
+                            text = "采集渲染",
+                            primary = false,
+                            height = 36.dp,
                             onClick = {
                                 webViewRef?.let { wv ->
                                     collectSanitizedRenderDiagnostics(wv)
                                     mainHandler.postDelayed({ diagRefreshTick++ }, 250L)
                                 }
                             }
-                        ) {
-                            Text("采集渲染")
-                        }
-                        Button(
+                        )
+                        LiquidGlassButton(
+                            text = if (copiedNotice) "已复制" else "复制",
+                            icon = Icons.Rounded.ContentCopy,
+                            primary = true,
+                            height = 36.dp,
                             onClick = {
                                 val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                                 cm?.setPrimaryClip(ClipData.newPlainText("sync_diag_log", viewModel.diagnosticLog.exportText()))
                                 copiedNotice = true
                             }
-                        ) {
-                            Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(if (copiedNotice) "已复制" else "复制")
-                        }
+                        )
                     }
                 }
-                HorizontalDivider()
-                LazyColumn(
+                LiquidGlassDivider()
+                LiquidGlassSurface(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(340.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                    shape = RoundedCornerShape(18.dp),
+                    style = GlassSurfaceStyle.CARD,
+                    elevation = 0.dp,
+                    contentPadding = PaddingValues(12.dp)
                 ) {
-                    items(events) { ev ->
-                        Text(
-                            text = "[${ev.timestamp}] [${ev.category}] ${ev.message}",
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 11.sp,
-                            lineHeight = 14.sp,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        items(events) { ev ->
+                            Text(
+                                text = "[${ev.timestamp}] [${ev.category}] ${ev.message}",
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 11.sp,
+                                lineHeight = 14.sp,
+                                color = glassColors.textPrimary
+                            )
+                        }
                     }
                 }
             }

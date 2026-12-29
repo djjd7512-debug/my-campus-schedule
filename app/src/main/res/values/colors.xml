@@ -1,11 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="ic_launcher_bg">#1B6B6B</color>
-    <color name="widget_bg">#F7FAFA</color>
-    <color name="widget_card_bg">#E6F2F2</color>
-    <color name="widget_text_primary">#142020</color>
-    <color name="widget_text_secondary">#526666</color>
-    <color name="widget_accent">#1B6B6B</color>
-    <color name="widget_badge_bg">#1B6B6B</color>
-    <color name="widget_badge_text">#FFFFFF</color>
+    <color name="ic_launcher_bg">#0E74C8</color>
+    <!-- Frosted Daylight Liquid Glass Widget Palette -->
+    <color name="widget_bg_top">#E8FFFFFF</color>
+    <color name="widget_bg_bottom">#CCEBF4FF</color>
+    <color name="widget_border">#D9FFFFFF</color>
+    <color name="widget_sheen">#55FFFFFF</color>
+    <color name="widget_card_top">#CCFFFFFF</color>
+    <color name="widget_card_bottom">#9CE7F2FF</color>
+    <color name="widget_card_border">#B8FFFFFF</color>
+    <color name="widget_text_primary">#111C2D</color>
+    <color name="widget_text_secondary">#56677F</color>
+    <color name="widget_accent">#0E74C8</color>
+    <color name="widget_accent_bar">#15848F</color>
+    <color name="widget_badge_bg">#220E74C8</color>
+    <color name="widget_badge_border">#450E74C8</color>
+    <color name="widget_badge_text">#0E74C8</color>
 </resources>

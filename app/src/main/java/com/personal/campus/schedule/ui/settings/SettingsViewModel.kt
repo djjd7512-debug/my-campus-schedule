@@ -7,6 +7,7 @@ import com.personal.campus.schedule.ScheduleApplication
 import com.personal.campus.schedule.data.local.entity.SemesterEntity
 import com.personal.campus.schedule.data.local.entity.TimeSlotEntity
 import com.personal.campus.schedule.data.preferences.UserSettings
+import com.personal.campus.schedule.domain.model.GlassEffectMode
 import com.personal.campus.schedule.domain.model.ThemeMode
 import com.personal.campus.schedule.widget.WidgetUpdateHelper
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -93,6 +94,12 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     fun setShowNonCurrentWeek(enabled: Boolean) {
         viewModelScope.launch {
             preferences.setShowNonCurrentWeek(enabled)
+        }
+    }
+
+    fun setGlassEffectMode(mode: GlassEffectMode) {
+        viewModelScope.launch {
+            preferences.setGlassEffectMode(mode)
         }
     }
 }

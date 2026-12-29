@@ -1,10 +1,14 @@
-# 我的课表（MyCampusSchedule V1.0）
+# 我的课表（MyCampusSchedule V1.1 · Liquid Glass）
 
-一款面向**长沙工业学院**学生的原生离线 Android 课表应用，采用 **Kotlin + Jetpack Compose + Material 3 + Room + DataStore** 独立构建。
+一款面向**长沙工业学院**学生的原生离线优先 Android 课表应用，采用 **Kotlin + Jetpack Compose + 自研 Liquid Glass 设计系统 + Room + DataStore** 独立构建。
 
-## 核心特性（V1.0）
+## 核心特性（V1.1）
 
-- **纯离线、零账号、零联网权限**：不依赖教务系统日常在线、无需注册登录、无第三方广告与统计 SDK，所有数据本地存储在 Room SQLite 数据库中。
+- **原创 Liquid Glass 液态玻璃视觉体系**：
+  - 统一的光感浅色（Glacial Sky）与深色（Midnight Aurora）主题及 12 套低饱和度玻璃态课程配色；
+  - 支持 Android 12+（API 31+）硬件实时背景模糊（悬浮胶囊导航栏实时模糊下方滚动课表）、多层光学高光描边与细腻折射，同时在旧系统/低内存/省电模式下自动降级为轻盈多层玻璃材质（并支持在设置页手动切换「智能适配 / 通透模糊 / 轻盈省电」）；
+  - 悬浮式胶囊顶部周切换条与底部液态玻璃导航栏，完美适配边到边安全区域与返回手势。
+- **离线优先、按需在线同步**：日常完全离线、零账号注册、无广告与统计 SDK；保留已真机验证通过的内置浏览器教务系统认证/手动导出 Excel 自动接管流程，并永久保留本地 SAF `.xlsx` / `.xls` 离线导入。
 - **周课表视图（默认首页）**：
   - 完整展示星期一至星期日及学校实际作息节次与上下课时间；
   - 自动合并连续多节课程；
@@ -51,7 +55,8 @@ app/
       editor/         # 课程新增/编辑表单
       importer/       # SAF 文件选择与导入预览页
       settings/       # 学期/作息/主题设置页
-      theme/          # Material 3 原创配色与低饱和度课程色板
+      components/     # 统一 Liquid Glass 玻璃容器、胶囊按钮、分段控件与弹窗
+      theme/          # Liquid Glass 浅/深色配色、硬件模糊分级策略与低饱和度色板
     widget/           # 小/中尺寸桌面小组件与跨日刷新接收器
     util/             # WeekMaskUtils / DateTimeUtils
     MainActivity.kt

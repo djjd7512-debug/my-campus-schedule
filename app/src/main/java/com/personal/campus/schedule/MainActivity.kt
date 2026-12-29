@@ -1,16 +1,20 @@
 package com.personal.campus.schedule
 
 import android.content.Intent
+import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.personal.campus.schedule.data.preferences.UserSettings
 import com.personal.campus.schedule.ui.CampusScheduleApp
+import com.personal.campus.schedule.ui.theme.LocalIsDarkTheme
 import com.personal.campus.schedule.ui.theme.MyCampusScheduleTheme
 import com.personal.campus.schedule.widget.WidgetUpdateHelper
 
@@ -30,7 +34,23 @@ class MainActivity : ComponentActivity() {
             val settings by app.preferences.settingsFlow.collectAsStateWithLifecycle(
                 initialValue = UserSettings()
             )
-            MyCampusScheduleTheme(themeMode = settings.themeMode) {
+            MyCampusScheduleTheme(
+                themeMode = settings.themeMode,
+                glassEffectMode = settings.glassEffectMode
+            ) {
+                val isDark = LocalIsDarkTheme.current
+                LaunchedEffect(isDark) {
+                    val barStyle = if (isDark) {
+                        SystemBarStyle.dark(Color.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+                    }
+                    enableEdgeToEdge(
+                        statusBarStyle = barStyle,
+                        navigationBarStyle = barStyle
+                    )
+                }
+
                 CampusScheduleApp(
                     launchTabRequest = pendingTab,
                     launchSessionId = pendingSessionId,

@@ -8,6 +8,12 @@ enum class ThemeMode(val label: String) {
     DARK("深色模式")
 }
 
+enum class GlassEffectMode(val label: String, val shortLabel: String) {
+    AUTO("智能适配", "智能"),
+    ENHANCED("通透模糊", "通透"),
+    REDUCED("轻盈省电", "省电")
+}
+
 enum class EditScope {
     ALL_WEEKS,
     SINGLE_WEEK
