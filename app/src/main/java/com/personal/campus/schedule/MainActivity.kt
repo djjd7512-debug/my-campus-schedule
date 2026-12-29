@@ -1,0 +1,63 @@
+package com.personal.campus.schedule
+
+import android.content.Intent
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.personal.campus.schedule.data.preferences.UserSettings
+import com.personal.campus.schedule.ui.CampusScheduleApp
+import com.personal.campus.schedule.ui.theme.MyCampusScheduleTheme
+import com.personal.campus.schedule.widget.WidgetUpdateHelper
+
+class MainActivity : ComponentActivity() {
+
+    private var pendingTab by mutableStateOf<String?>(null)
+    private var pendingSessionId by mutableStateOf<Long?>(null)
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        consumeIntent(intent)
+
+        val app = application as ScheduleApplication
+
+        setContent {
+            val settings by app.preferences.settingsFlow.collectAsStateWithLifecycle(
+                initialValue = UserSettings()
+            )
+            MyCampusScheduleTheme(themeMode = settings.themeMode) {
+                CampusScheduleApp(
+                    launchTabRequest = pendingTab,
+                    launchSessionId = pendingSessionId,
+                    onConsumeLaunchRequest = {
+                        pendingTab = null
+                        pendingSessionId = null
+                    }
+                )
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        consumeIntent(intent)
+    }
+
+    private fun consumeIntent(intent: Intent?) {
+        if (intent == null) return
+        val tab = intent.getStringExtra(WidgetUpdateHelper.EXTRA_OPEN_TAB)
+        val sessionId = intent.getLongExtra(WidgetUpdateHelper.EXTRA_COURSE_SESSION_ID, -1L)
+        if (tab != null) {
+            pendingTab = tab
+        }
+        if (sessionId > 0L) {
+            pendingSessionId = sessionId
+        }
+    }
+}

@@ -1,0 +1,187 @@
+package com.personal.campus.schedule.ui.schedule
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.personal.campus.schedule.ScheduleApplication
+import com.personal.campus.schedule.data.local.entity.SemesterEntity
+import com.personal.campus.schedule.data.local.entity.TimeSlotEntity
+import com.personal.campus.schedule.data.repository.CourseFormInput
+import com.personal.campus.schedule.domain.model.EditScope
+import com.personal.campus.schedule.domain.model.ScheduledCourseItem
+import com.personal.campus.schedule.domain.usecase.ResolveWeekScheduleUseCase
+import com.personal.campus.schedule.domain.usecase.SemesterTimeState
+import com.personal.campus.schedule.domain.usecase.WeekCalculator
+import com.personal.campus.schedule.domain.usecase.WeekStatus
+import com.personal.campus.schedule.widget.WidgetUpdateHelper
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import java.time.LocalDate
+
+data class WeekScheduleUiState(
+    val isLoading: Boolean = true,
+    val semester: SemesterEntity? = null,
+    val currentWeekStatus: WeekStatus = WeekStatus(1, 1, SemesterTimeState.IN_PROGRESS),
+    val selectedWeek: Int = 1,
+    val weekDates: List<LocalDate> = emptyList(),
+    val today: LocalDate = LocalDate.now(),
+    val timeSlots: List<TimeSlotEntity> = emptyList(),
+    val courses: List<ScheduledCourseItem> = emptyList(),
+    val showNonCurrentWeek: Boolean = false
+)
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class WeekScheduleViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val app = application as ScheduleApplication
+    private val repository = app.repository
+    private val preferences = app.preferences
+    private val resolveWeekScheduleUseCase = ResolveWeekScheduleUseCase()
+
+    private val selectedWeekOverride = MutableStateFlow<Int?>(null)
+    private val todayFlow = MutableStateFlow(LocalDate.now())
+
+    init {
+        viewModelScope.launch {
+            repository.ensureInitialized()
+        }
+    }
+
+    private val activeDataFlow = repository.activeSemesterFlow.flatMapLatest { semester ->
+        if (semester == null) {
+            flowOf(null)
+        } else {
+            combine(
+                repository.observeTimeSlots(semester.id),
+                repository.observeCourses(semester.id),
+                repository.observeSessions(semester.id),
+                repository.observeOverrides(semester.id)
+            ) { slots, courses, sessions, overrides ->
+                SemesterDataBundle(semester, slots, courses, sessions, overrides)
+            }
+        }
+    }
+
+    val uiState: StateFlow<WeekScheduleUiState> = combine(
+        activeDataFlow,
+        selectedWeekOverride,
+        preferences.settingsFlow,
+        todayFlow
+    ) { bundle, weekOverride, settings, today ->
+        if (bundle == null) {
+            WeekScheduleUiState(isLoading = true, today = today)
+        } else {
+            val semester = bundle.semester
+            val weekStatus = WeekCalculator.calculateCurrentWeek(
+                startDateIso = semester.startDate,
+                totalWeeks = semester.totalWeeks,
+                today = today
+            )
+            val displayWeek = (weekOverride ?: weekStatus.clampedWeek)
+                .coerceIn(1, semester.totalWeeks.coerceAtLeast(1))
+            val dates = WeekCalculator.datesForWeek(semester.startDate, displayWeek)
+            val resolved = resolveWeekScheduleUseCase.execute(
+                targetWeek = displayWeek,
+                courses = bundle.courses,
+                sessions = bundle.sessions,
+                overrides = bundle.overrides,
+                includeNonCurrentWeek = settings.showNonCurrentWeek
+            )
+            WeekScheduleUiState(
+                isLoading = false,
+                semester = semester,
+                currentWeekStatus = weekStatus,
+                selectedWeek = displayWeek,
+                weekDates = dates,
+                today = today,
+                timeSlots = bundle.timeSlots,
+                courses = resolved,
+                showNonCurrentWeek = settings.showNonCurrentWeek
+            )
+        }
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue = WeekScheduleUiState()
+    )
+
+    fun refreshToday() {
+        todayFlow.value = LocalDate.now()
+    }
+
+    fun selectWeek(week: Int) {
+        val maxWeek = uiState.value.semester?.totalWeeks?.coerceAtLeast(1) ?: 20
+        selectedWeekOverride.value = week.coerceIn(1, maxWeek)
+    }
+
+    fun previousWeek() {
+        selectWeek(uiState.value.selectedWeek - 1)
+    }
+
+    fun nextWeek() {
+        selectWeek(uiState.value.selectedWeek + 1)
+    }
+
+    fun backToCurrentWeek() {
+        selectedWeekOverride.value = null
+    }
+
+    fun addCourse(input: CourseFormInput, onDone: () -> Unit = {}) {
+        val semesterId = uiState.value.semester?.id ?: return
+        viewModelScope.launch {
+            repository.addManualCourse(semesterId, input)
+            WidgetUpdateHelper.refreshAllWidgets(app)
+            onDone()
+        }
+    }
+
+    fun editCourse(
+        sessionId: Long,
+        scope: EditScope,
+        targetWeek: Int,
+        input: CourseFormInput,
+        onDone: () -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            repository.editSession(sessionId, scope, targetWeek, input)
+            WidgetUpdateHelper.refreshAllWidgets(app)
+            onDone()
+        }
+    }
+
+    fun deleteCourse(
+        sessionId: Long,
+        scope: EditScope,
+        targetWeek: Int,
+        onDone: () -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            repository.deleteSession(sessionId, scope, targetWeek)
+            WidgetUpdateHelper.refreshAllWidgets(app)
+            onDone()
+        }
+    }
+
+    fun restoreOverrides(sessionId: Long, onDone: () -> Unit = {}) {
+        viewModelScope.launch {
+            repository.restoreSessionOverrides(sessionId)
+            WidgetUpdateHelper.refreshAllWidgets(app)
+            onDone()
+        }
+    }
+
+    private data class SemesterDataBundle(
+        val semester: SemesterEntity,
+        val timeSlots: List<TimeSlotEntity>,
+        val courses: List<com.personal.campus.schedule.data.local.entity.CourseEntity>,
+        val sessions: List<com.personal.campus.schedule.data.local.entity.CourseSessionEntity>,
+        val overrides: List<com.personal.campus.schedule.data.local.entity.CourseOverrideEntity>
+    )
+}

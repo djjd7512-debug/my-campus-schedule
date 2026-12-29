@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Clean original geometric calendar grid icon -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M34,30 H74 C77.3,30 80,32.7 80,36 V74 C80,77.3 77.3,80 74,80 H34 C30.7,80 28,77.3 28,74 V36 C28,32.7 30.7,30 34,30 Z" />
+    <path
+        android:fillColor="#D0ECEB"
+        android:pathData="M34,30 H74 C77.3,30 80,32.7 80,36 V44 H28 V36 C28,32.7 30.7,30 34,30 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M40,24 H44 V34 H40 Z M64,24 H68 V34 H64 Z" />
+    <path
+        android:fillColor="#1B6B6B"
+        android:pathData="M35,50 H48 V60 H35 Z M52,50 H73 V56 H52 Z M35,64 H56 V73 H35 Z M60,62 H73 V73 H60 Z" />
+</vector>

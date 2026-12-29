@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">我的课表</string>
+    <string name="widget_next_course_label">下一节课（小）</string>
+    <string name="widget_next_course_desc">在桌面快速查看正在上课或下一节课程</string>
+    <string name="widget_today_courses_label">今日课表（中）</string>
+    <string name="widget_today_courses_desc">在桌面查看今日全部课程安排</string>
+</resources>
