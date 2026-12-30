@@ -69,7 +69,9 @@ data class UserSettings(
     val lastWorkingCheckRouteId: String = "",
     val lastWorkingCheckRouteAtMs: Long = 0L,
     val lastWorkingDownloadRouteId: String = "",
-    val lastWorkingDownloadRouteAtMs: Long = 0L
+    val lastWorkingDownloadRouteAtMs: Long = 0L,
+    // V1.5.0 One-time bridge flag for legacy global customization protection -> per-semester Room columns
+    val migratedSemesterCustomFlagsV15: Boolean = false
 ) {
     fun formatMinuteOfDay(minutes: Int): String {
         val clamped = minutes.coerceIn(0, 23 * 60 + 59)
@@ -132,6 +134,8 @@ class AppPreferences(private val context: Context) {
         val LAST_WORKING_CHECK_ROUTE_AT_MS = longPreferencesKey("last_working_check_route_at_ms")
         val LAST_WORKING_DOWNLOAD_ROUTE_ID = stringPreferencesKey("last_working_download_route_id")
         val LAST_WORKING_DOWNLOAD_ROUTE_AT_MS = longPreferencesKey("last_working_download_route_at_ms")
+
+        val MIGRATED_SEMESTER_CUSTOM_FLAGS_V15 = booleanPreferencesKey("migrated_semester_custom_flags_v15")
     }
 
     val settingsFlow: Flow<UserSettings> = context.scheduleDataStore.data.map { prefs ->
@@ -189,7 +193,8 @@ class AppPreferences(private val context: Context) {
             lastWorkingCheckRouteId = prefs[Keys.LAST_WORKING_CHECK_ROUTE_ID].orEmpty(),
             lastWorkingCheckRouteAtMs = prefs[Keys.LAST_WORKING_CHECK_ROUTE_AT_MS] ?: 0L,
             lastWorkingDownloadRouteId = prefs[Keys.LAST_WORKING_DOWNLOAD_ROUTE_ID].orEmpty(),
-            lastWorkingDownloadRouteAtMs = prefs[Keys.LAST_WORKING_DOWNLOAD_ROUTE_AT_MS] ?: 0L
+            lastWorkingDownloadRouteAtMs = prefs[Keys.LAST_WORKING_DOWNLOAD_ROUTE_AT_MS] ?: 0L,
+            migratedSemesterCustomFlagsV15 = prefs[Keys.MIGRATED_SEMESTER_CUSTOM_FLAGS_V15] ?: false
         )
     }
 
@@ -386,6 +391,12 @@ class AppPreferences(private val context: Context) {
         context.scheduleDataStore.edit {
             it[Keys.LAST_WORKING_DOWNLOAD_ROUTE_ID] = routeId.trim()
             it[Keys.LAST_WORKING_DOWNLOAD_ROUTE_AT_MS] = timestampMs
+        }
+    }
+
+    suspend fun markMigratedSemesterCustomFlagsV15() {
+        context.scheduleDataStore.edit {
+            it[Keys.MIGRATED_SEMESTER_CUSTOM_FLAGS_V15] = true
         }
     }
 }

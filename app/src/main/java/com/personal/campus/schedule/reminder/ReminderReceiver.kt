@@ -62,7 +62,7 @@ class ReminderReceiver : BroadcastReceiver() {
 
         val today = LocalDate.now()
         val now = LocalTime.now()
-        val semester = app.repository.ensureInitialized()
+        val semester = app.repository.getCurrentReminderSemesterSnapshot()
         val res = ResolveTodayScheduleUseCase().execute(
             semester = semester,
             courses = app.repository.getCoursesSnapshot(semester.id),
@@ -108,7 +108,7 @@ class ReminderReceiver : BroadcastReceiver() {
 
         val today = LocalDate.now()
         val tomorrow = today.plusDays(1)
-        val semester = app.repository.ensureInitialized()
+        val semester = app.repository.getCurrentReminderSemesterSnapshot()
         val courses = app.repository.getCoursesSnapshot(semester.id)
         val sessions = app.repository.getSessionsSnapshot(semester.id)
         val overrides = app.repository.getOverridesSnapshot(semester.id)
@@ -191,7 +191,7 @@ class ReminderReceiver : BroadcastReceiver() {
         val today = LocalDate.now()
         val ownIds = app.repository.getAllMappedSystemEventIds()
         val events = SystemCalendarManager.queryEventsForDate(app, today, settings.selectedReadCalendarIds, ownIds)
-        val semester = app.repository.ensureInitialized()
+        val semester = app.repository.getCurrentReminderSemesterSnapshot()
         val agenda = ResolveDailyAgendaUseCase().execute(
             semester = semester,
             courses = emptyList(),
@@ -234,7 +234,7 @@ class ReminderReceiver : BroadcastReceiver() {
             SystemCalendarManager.queryEventsForDate(app, today, settings.selectedReadCalendarIds, ownIds)
         } else emptyList()
 
-        val semester = app.repository.ensureInitialized()
+        val semester = app.repository.getCurrentReminderSemesterSnapshot()
         val agenda = ResolveDailyAgendaUseCase().execute(
             semester = semester,
             courses = emptyList(),
@@ -282,7 +282,7 @@ class ReminderReceiver : BroadcastReceiver() {
         val triggerMs = intent.getLongExtra(ReminderScheduler.EXTRA_TRIGGER_MILLIS, 0L)
         val dedupKey = intent.getStringExtra(ReminderScheduler.EXTRA_DEDUP_KEY).orEmpty()
         val today = LocalDate.now()
-        val semester = app.repository.ensureInitialized()
+        val semester = app.repository.getCurrentReminderSemesterSnapshot()
         val res = ResolveTodayScheduleUseCase().execute(
             semester = semester,
             courses = app.repository.getCoursesSnapshot(semester.id),

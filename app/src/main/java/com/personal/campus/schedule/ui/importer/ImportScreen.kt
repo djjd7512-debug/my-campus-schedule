@@ -50,6 +50,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.personal.campus.schedule.data.importer.ConflictResolutionPolicy
+import com.personal.campus.schedule.data.importer.RemovedCourseConflictPolicy
+import com.personal.campus.schedule.data.importer.SyncConflictType
 import com.personal.campus.schedule.domain.model.ImportCourseCandidate
 import com.personal.campus.schedule.domain.model.ImportMode
 import com.personal.campus.schedule.ui.components.GlassSurfaceStyle
@@ -447,35 +449,86 @@ fun ImportScreen(
                                     )
                                 }
                                 LiquidGlassDivider(modifier = Modifier.padding(vertical = 4.dp))
-                                ConflictResolutionPolicy.entries.forEach { policy ->
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .clickable { viewModel.selectConflictPolicy(policy) }
-                                            .padding(vertical = 3.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        RadioButton(
-                                            selected = state.conflictPolicy == policy,
-                                            onClick = { viewModel.selectConflictPolicy(policy) },
-                                            colors = RadioButtonDefaults.colors(
-                                                selectedColor = glassColors.accent,
-                                                unselectedColor = glassColors.textTertiary
+                                if (decision.hasModifiedOverrideConflicts) {
+                                    Text(
+                                        text = "官方排课变更与本地调课冲突处理",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = glassColors.textPrimary
+                                    )
+                                    ConflictResolutionPolicy.entries.forEach { policy ->
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .clickable { viewModel.selectConflictPolicy(policy) }
+                                                .padding(vertical = 3.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            RadioButton(
+                                                selected = state.conflictPolicy == policy,
+                                                onClick = { viewModel.selectConflictPolicy(policy) },
+                                                colors = RadioButtonDefaults.colors(
+                                                    selectedColor = glassColors.accent,
+                                                    unselectedColor = glassColors.textTertiary
+                                                )
                                             )
-                                        )
-                                        Column {
-                                            Text(
-                                                text = policy.label,
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                fontWeight = FontWeight.Medium,
-                                                color = glassColors.textPrimary
+                                            Column {
+                                                Text(
+                                                    text = policy.label,
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    fontWeight = FontWeight.Medium,
+                                                    color = glassColors.textPrimary
+                                                )
+                                                Text(
+                                                    text = policy.description,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = glassColors.textSecondary
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                if (decision.hasRemovedOverrideConflicts) {
+                                    LiquidGlassDivider(modifier = Modifier.padding(vertical = 4.dp))
+                                    Text(
+                                        text = "官方已取消课程（含本地调课）处理方式（必选）",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = glassColors.error
+                                    )
+                                    listOf(
+                                        RemovedCourseConflictPolicy.ACCEPT_CANCELLATION,
+                                        RemovedCourseConflictPolicy.KEEP_AS_MANUAL
+                                    ).forEach { policy ->
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .clickable { viewModel.selectRemovedConflictPolicy(policy) }
+                                                .padding(vertical = 3.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            RadioButton(
+                                                selected = state.removedConflictPolicy == policy,
+                                                onClick = { viewModel.selectRemovedConflictPolicy(policy) },
+                                                colors = RadioButtonDefaults.colors(
+                                                    selectedColor = glassColors.accent,
+                                                    unselectedColor = glassColors.textTertiary
+                                                )
                                             )
-                                            Text(
-                                                text = policy.description,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = glassColors.textSecondary
-                                            )
+                                            Column {
+                                                Text(
+                                                    text = policy.label,
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    fontWeight = FontWeight.Medium,
+                                                    color = glassColors.textPrimary
+                                                )
+                                                Text(
+                                                    text = policy.description,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = glassColors.textSecondary
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -635,6 +688,29 @@ fun ImportScreen(
                                 }
                             }
 
+                            if (state.isNewSemesterTarget) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable {
+                                            viewModel.setNewSemesterAsReminder(!state.setNewSemesterAsReminder)
+                                        },
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Checkbox(
+                                        checked = state.setNewSemesterAsReminder,
+                                        onCheckedChange = { viewModel.setNewSemesterAsReminder(it) },
+                                        colors = CheckboxDefaults.colors(checkedColor = glassColors.accent)
+                                    )
+                                    Text(
+                                        text = "将新建学期设为当前提醒与今日日程学期",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = glassColors.textPrimary
+                                    )
+                                }
+                            }
+
                             if (preview.detectedSemesterName != null) {
                                 Row(
                                     modifier = Modifier
@@ -727,10 +803,19 @@ fun ImportScreen(
                         onClick = { viewModel.cancelPreview() },
                         modifier = Modifier.weight(1f)
                     )
+                    val needsRemovedChoice = state.importMode == ImportMode.REPLACE_IMPORTED_KEEP_MANUAL &&
+                        state.confirmationDecision?.allowDestructiveDelete == true &&
+                        state.confirmationDecision?.hasRemovedOverrideConflicts == true &&
+                        state.removedConflictPolicy == RemovedCourseConflictPolicy.UNDECIDED
+                    val canConfirm = (preview.candidates.isNotEmpty() || state.isNewSemesterTarget) && !needsRemovedChoice
                     LiquidGlassButton(
-                        text = "确认导入 (${preview.candidates.size})",
+                        text = when {
+                            needsRemovedChoice -> "请先选择取消课程处理方式"
+                            state.isNewSemesterTarget && preview.candidates.isEmpty() -> "新建空学期"
+                            else -> "确认导入 (${preview.candidates.size})"
+                        },
                         primary = true,
-                        enabled = preview.candidates.isNotEmpty(),
+                        enabled = canConfirm,
                         onClick = { viewModel.confirmImport(onSuccess = onImportCompleted) },
                         modifier = Modifier.weight(1.5f)
                     )

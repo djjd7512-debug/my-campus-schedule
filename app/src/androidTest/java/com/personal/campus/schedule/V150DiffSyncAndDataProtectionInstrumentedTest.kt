@@ -8,6 +8,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.personal.campus.schedule.data.importer.ConflictResolutionPolicy
 import com.personal.campus.schedule.data.importer.JwxtSyncStateMachine
+import com.personal.campus.schedule.data.importer.RemovedCourseConflictPolicy
 import com.personal.campus.schedule.data.local.database.ScheduleDatabase
 import com.personal.campus.schedule.data.local.entity.CourseOverrideEntity
 import com.personal.campus.schedule.data.local.entity.OverrideOperation
@@ -129,14 +130,34 @@ class V150DiffSyncAndDataProtectionInstrumentedTest {
                 CourseFormInput("选修课A", "周老师", "自习室", 3, 5, 6, s1.weekMask, 0, "保留笔记")
             )
 
-            // Official drops c1, keeps c2
+            // Official drops c1, keeps c2:
+            // 1) Default UNDECIDED must REFUSE silent conversion to an active reminder-triggering MANUAL course!
+            var refusedUndecided = false
+            try {
+                repo.commitImport(
+                    semester.id,
+                    ImportPreviewResult("next.json", semester.name, 16, null, listOf(c2), emptyList()),
+                    ImportMode.REPLACE_IMPORTED_KEEP_MANUAL,
+                    false,
+                    conflictPolicy = ConflictResolutionPolicy.KEEP_LOCAL_OVERRIDES,
+                    allowDestructiveDelete = true,
+                    removedConflictPolicy = RemovedCourseConflictPolicy.UNDECIDED
+                )
+            } catch (_: IllegalStateException) {
+                refusedUndecided = true
+            }
+            assertTrue("Must refuse silent conversion when user has not decided", refusedUndecided)
+            assertEquals(SessionSource.IMPORTED, repo.getSessionsSnapshot(semester.id).first { it.id == s1.id }.source)
+
+            // 2) Only when user explicitly picks KEEP_AS_MANUAL does it convert and preserve overrides!
             val summary = repo.commitImport(
                 semester.id,
                 ImportPreviewResult("next.json", semester.name, 16, null, listOf(c2), emptyList()),
                 ImportMode.REPLACE_IMPORTED_KEEP_MANUAL,
                 false,
                 conflictPolicy = ConflictResolutionPolicy.KEEP_LOCAL_OVERRIDES,
-                allowDestructiveDelete = true
+                allowDestructiveDelete = true,
+                removedConflictPolicy = RemovedCourseConflictPolicy.KEEP_AS_MANUAL
             )
 
             assertEquals(1, summary.convertedToManualCount)
@@ -306,9 +327,9 @@ class V150DiffSyncAndDataProtectionInstrumentedTest {
         }
         openHelper.close()
 
-        // 2. Open with V1.5.0 Room ScheduleDatabase and run diff sync
+        // 2. Open with V1.5.0 Room v3 ScheduleDatabase (MIGRATION_2_3) and run diff sync
         val roomDb = Room.databaseBuilder(context, ScheduleDatabase::class.java, dbFile.absolutePath)
-            .addMigrations(ScheduleDatabase.MIGRATION_1_2)
+            .addMigrations(ScheduleDatabase.MIGRATION_1_2, ScheduleDatabase.MIGRATION_2_3)
             .allowMainThreadQueries()
             .build()
         try {

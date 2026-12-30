@@ -4,6 +4,7 @@ import com.personal.campus.schedule.data.importer.CcsutScheduleExcelParser
 import com.personal.campus.schedule.data.importer.CompletenessStatus
 import com.personal.campus.schedule.data.importer.DataCompletenessEvaluator
 import com.personal.campus.schedule.data.importer.DiffChangeType
+import com.personal.campus.schedule.data.importer.JwxtApiSyncScripts
 import com.personal.campus.schedule.data.importer.JwxtSyncStateMachine
 import com.personal.campus.schedule.data.importer.ScheduleDiffEngine
 import com.personal.campus.schedule.data.importer.SpreadsheetSheet
@@ -13,16 +14,21 @@ import com.personal.campus.schedule.data.local.entity.CourseEntity
 import com.personal.campus.schedule.data.local.entity.CourseOverrideEntity
 import com.personal.campus.schedule.data.local.entity.CourseSessionEntity
 import com.personal.campus.schedule.data.local.entity.OverrideOperation
+import com.personal.campus.schedule.data.local.entity.SemesterEntity
 import com.personal.campus.schedule.data.local.entity.SessionSource
+import com.personal.campus.schedule.data.local.entity.TimeSlotEntity
 import com.personal.campus.schedule.domain.model.ImportCourseCandidate
 import com.personal.campus.schedule.domain.model.ImportPreviewResult
 import com.personal.campus.schedule.domain.model.OverridePayload
 import com.personal.campus.schedule.domain.usecase.ResolveWeekScheduleUseCase
+import com.personal.campus.schedule.reminder.ReminderSchedulePlanner
 import com.personal.campus.schedule.util.WeekMaskUtils
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.time.LocalDateTime
 
 class V150DiffSyncAndDataProtectionUnitTest {
 
@@ -287,5 +293,112 @@ class V150DiffSyncAndDataProtectionUnitTest {
 
         val week6 = resolveWeek.execute(6, listOf(course), listOf(session), overrides)
         assertTrue(week6.isEmpty())
+    }
+
+    @Test
+    fun missingOnlyOneOrTwoCoursesStillBlocksAutoDeleteAndRequiresConfirmation() {
+        val courses = (1..10).map { CourseEntity(it.toLong(), 1L, "课程$it", "教师$it") }
+        val existingSessions = (1..10).map { idx ->
+            CourseSessionEntity(
+                id = idx.toLong(), courseId = idx.toLong(),
+                dayOfWeek = ((idx - 1) % 5) + 1, startSection = if (idx <= 5) 1 else 3, endSection = if (idx <= 5) 2 else 4,
+                location = "R$idx", weekMask = WeekMaskUtils.fromRange(1, 16), source = SessionSource.IMPORTED
+            )
+        }
+        // Only 1 course missing out of 10 (10% drop) -> MUST STILL require confirmation and forbid auto-delete!
+        val missingOne = existingSessions.drop(1).map { s ->
+            val c = courses.first { it.id == s.courseId }
+            ImportCourseCandidate(c.name, c.teacher, s.location, s.dayOfWeek, s.startSection, s.endSection, s.weekMask, "1-16周")
+        }
+        val preview = ImportPreviewResult(
+            fileName = "missing_one.json",
+            detectedSemesterName = "2026-2027学年第1学期",
+            detectedMaxWeek = 16,
+            sheetRemark = null,
+            candidates = missingOne,
+            warnings = emptyList()
+        )
+        val decision = JwxtSyncStateMachine.evaluateSyncConfirmation(
+            preview = preview,
+            existingCourses = courses,
+            existingSessions = existingSessions,
+            existingOverrides = emptyList(),
+            currentSemesterName = "2026-2027学年第1学期"
+        )
+        assertTrue(decision.requiresConfirmation)
+        assertEquals(CompletenessStatus.REQUIRES_REMOVAL_CONFIRMATION, decision.completenessStatus)
+        assertFalse(decision.allowAutoDelete)
+        assertTrue(decision.allowDestructiveDelete)
+    }
+
+    @Test
+    fun parsesMixedOddEvenAbnormalWeeksDiscontinuousCalendarAndMissingTimeSlots() {
+        // 1. Mixed odd/even + discontinuous weeks
+        val mixedMask = WeekMaskUtils.parseExpression("1-7(单),8-14(双),16,18")
+        assertEquals(listOf(1, 3, 5, 7, 8, 10, 12, 14, 16, 18), WeekMaskUtils.toWeekList(mixedMask))
+
+        // 2. Abnormal week strings do not crash and safely yield 0L
+        assertEquals(0L, WeekMaskUtils.parseExpression("0周"))
+        assertEquals(0L, WeekMaskUtils.parseExpression("99-120周"))
+        assertEquals(0L, WeekMaskUtils.parseExpression("无效文本"))
+
+        // 3. Discontinuous zclist calendar (missing week 2 / 14-day jump) -> rejected, local dates protected
+        val brokenZclistJson = """
+            {"ret":0,"zclist":[
+              {"zc":1,"minrq":"2026-09-07"},
+              {"zc":3,"minrq":"2026-09-21"},
+              {"zc":4,"minrq":"2026-09-28"}
+            ],"jcsjszList":[]}
+        """.trimIndent()
+        val brokenCal = JwxtSyncStateMachine.parseZclistResponse(brokenZclistJson)
+        val validatedBroken = JwxtSyncStateMachine.validateCalendarInfo(brokenCal, expectedXnxq = "2026-2027-1")
+        assertNull(validatedBroken.startDateIso)
+        assertNull(validatedBroken.totalWeeks)
+        assertTrue(validatedBroken.warnings.any { it.contains("不连续") })
+
+        // 4. Valid continuous calendar WITH missing jcsjszList -> keeps startDate/totalWeeks, returns empty timeSlots without error
+        val weeksJson = (1..18).joinToString(",") { w ->
+            val d = java.time.LocalDate.of(2026, 9, 7).plusWeeks((w - 1).toLong())
+            """{"zc":$w,"minrq":"$d"}"""
+        }
+        val missingSlotsJson = """{"ret":0,"zclist":[$weeksJson]}"""
+        val validCal = JwxtSyncStateMachine.parseZclistResponse(missingSlotsJson)
+        val validatedMissingSlots = JwxtSyncStateMachine.validateCalendarInfo(validCal, expectedXnxq = "2026-2027-1")
+        assertEquals("2026-09-07", validatedMissingSlots.startDateIso)
+        assertEquals(18, validatedMissingSlots.totalWeeks)
+        assertTrue(validatedMissingSlots.timeSlots.isEmpty())
+    }
+
+    @Test
+    fun officialSemesterCodePrioritizedOverDeviceMonthAndHistoricalSemesterTriggersZeroReminders() {
+        // Default L1 script prefers server-supplied official semester (PREFERRED_XNXQ is empty by default)
+        val defaultScript = JwxtApiSyncScripts.buildL1JsonSyncScript(runId = 1)
+        assertTrue(defaultScript.contains("var PREFERRED_XNXQ = '';"))
+
+        // Start date fallback derived from official semester code, NOT phone month
+        assertEquals("2027-02-22", JwxtSyncStateMachine.defaultStartDateForSemesterCode("2026-2027-2"))
+        assertEquals("2025-09-01", JwxtSyncStateMachine.defaultStartDateForSemesterCode("2025-2026-1"))
+
+        // Expired historical semester MUST NOT trigger pre-class reminders
+        val historical = SemesterEntity(
+            id = 1L, name = "2025-2026学年第1学期", startDate = "2025-09-01", totalWeeks = 18,
+            isActive = true, semesterCode = "2025-2026-1", isCurrentForReminder = false
+        )
+        val course = CourseEntity(1L, 1L, "历史课程", "张老师")
+        val session = CourseSessionEntity(10L, 1L, 1, 1, 2, "101", WeekMaskUtils.fromRange(1, 18), SessionSource.IMPORTED)
+        val slots = listOf(
+            TimeSlotEntity(1L, 1L, 1, "08:20", "09:05"),
+            TimeSlotEntity(2L, 1L, 2, "09:15", "10:00")
+        )
+        val nextAlarm = ReminderSchedulePlanner.findNextPreClassAlarm(
+            semester = historical,
+            courses = listOf(course),
+            sessions = listOf(session),
+            overrides = emptyList(),
+            timeSlots = slots,
+            leadMinutes = 15,
+            nowDateTime = LocalDateTime.of(2026, 9, 14, 7, 30)
+        )
+        assertNull("Expired historical semester must never schedule pre-class alarms", nextAlarm)
     }
 }

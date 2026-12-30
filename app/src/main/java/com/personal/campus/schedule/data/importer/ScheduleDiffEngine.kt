@@ -30,7 +30,7 @@ enum class SyncConflictType {
 enum class ConflictResolutionPolicy(val label: String, val description: String) {
     KEEP_LOCAL_OVERRIDES(
         "保留本地调课与修改",
-        "更新官方排课基准，但保留你的单周/全周调课记录（官方取消但有本地修改的课程将转为手动课程保留）"
+        "更新官方排课基准，但保留你的单周/全周调课记录（仅作用于仍存在的官方课程）"
     ),
     ACCEPT_OFFICIAL_OVERWRITE(
         "采用官方最新排课",
@@ -38,14 +38,38 @@ enum class ConflictResolutionPolicy(val label: String, val description: String) 
     )
 }
 
+/**
+ * Explicit user decision required when an official course is cancelled/removed in the latest
+ * sync payload while the user still has local edits/overrides on that session.
+ * NEVER defaults to auto-converting a cancelled official course into an active reminder-triggering manual course.
+ */
+enum class RemovedCourseConflictPolicy(val label: String, val description: String) {
+    UNDECIDED(
+        "待选择处理方式",
+        "请明确选择保留该课程为手动课程，或接受官方取消并移除"
+    ),
+    ACCEPT_CANCELLATION(
+        "接受官方取消（移除且不再提醒）",
+        "移除已取消的官方排课及其本地调课记录，避免触发已取消课程的提醒"
+    ),
+    KEEP_AS_MANUAL(
+        "保留为手动课程（继续显示与提醒）",
+        "将受影响的课程转为独立手动课程，完整保留本地调课与备注并继续参与提醒"
+    )
+}
+
 enum class CompletenessStatus {
     COMPLETE,
+    REQUIRES_REMOVAL_CONFIRMATION,
     SUSPECT_INCOMPLETE,
     EMPTY_OR_INVALID
 }
 
 data class DataCompletenessAssessment(
     val status: CompletenessStatus,
+    /** Whether auto-sync is allowed to delete missing sessions without user confirmation (ONLY true when 0 removals). */
+    val allowAutoDelete: Boolean,
+    /** Whether user-confirmed diff sync is permitted to delete missing sessions (false when data looks incomplete/corrupted). */
     val allowDestructiveDelete: Boolean,
     val reasons: List<String>
 )
@@ -485,6 +509,7 @@ object DataCompletenessEvaluator {
             reasons.add("未解析到有效课程数据，已禁止自动删除现有课程")
             return DataCompletenessAssessment(
                 status = CompletenessStatus.EMPTY_OR_INVALID,
+                allowAutoDelete = false,
                 allowDestructiveDelete = false,
                 reasons = reasons
             )
@@ -535,18 +560,31 @@ object DataCompletenessEvaluator {
             }
         }
 
-        return if (reasons.isNotEmpty()) {
-            DataCompletenessAssessment(
+        if (reasons.isNotEmpty()) {
+            return DataCompletenessAssessment(
                 status = CompletenessStatus.SUSPECT_INCOMPLETE,
+                allowAutoDelete = false,
                 allowDestructiveDelete = false,
                 reasons = reasons
             )
-        } else {
-            DataCompletenessAssessment(
-                status = CompletenessStatus.COMPLETE,
+        }
+
+        // Even when only 1-2 sessions are missing and no structural anomaly fired, JWXT responses
+        // do not include a server-side completeness proof: NEVER auto-delete without user confirmation.
+        if (existingImportedSessions.isNotEmpty() && diff.removedCount > 0) {
+            return DataCompletenessAssessment(
+                status = CompletenessStatus.REQUIRES_REMOVAL_CONFIRMATION,
+                allowAutoDelete = false,
                 allowDestructiveDelete = true,
-                reasons = emptyList()
+                reasons = listOf("本次同步缺少 ${diff.removedCount} 条原有已导入排课，由于无法仅凭数量确认完整性，需您核对后确认是否移除")
             )
         }
+
+        return DataCompletenessAssessment(
+            status = CompletenessStatus.COMPLETE,
+            allowAutoDelete = true,
+            allowDestructiveDelete = true,
+            reasons = emptyList()
+        )
     }
 }

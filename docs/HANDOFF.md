@@ -9,7 +9,7 @@
 | 项目属性 | 当前真实状态 |
 | --- | --- |
 | 应用名称 / 包名 | `我的课表` / `com.personal.campus.schedule`（Debug 变体后缀 `.debug`） |
-| 当前版本 | `versionName = "1.4.1"` / `versionCode = 11` |
+| 当前版本 | `versionName = "1.5.0"` / `versionCode = 12` |
 | SDK 配置 | `minSdk = 26`（Android 8.0）/ `targetSdk = 35` / `compileSdk = 35` |
 | 本地工程路径 | `C:\Users\faker\.gemini\antigravity\scratch\my-campus-schedule` |
 | GitHub 仓库 | `https://github.com/djjd7512-debug/my-campus-schedule`（公开仓库，用于无 Token 在线更新） |
@@ -346,35 +346,36 @@ Set-Location $proj
 
 ---
 
-## 11. V1.5.0 第一阶段开发进展（差异同步与本地数据保护）
+## 11. V1.5.0 完整开发与发布记录（差异同步、本地数据保护与独立多学期管理）
 
-> **当前分支**：`feat/v1.5.0-diff-sync-data-protection`（基于 `master @ 5f7e712`，**本阶段暂不合并 `master`，暂不发布正式 Release**）。
-> **数据库版本**：保持 Room `v2` 非破坏性兼容（无需破坏性迁移，已通过真实 V1.4.1 Room v2 脱敏副本升级同步测试）。
+> **当前版本**：`versionName = "1.5.0"` / `versionCode = 12`（Room 数据库非破坏性升级至 `v3`，导出 `3.json`，注册 `MIGRATION_1_2` 与 `MIGRATION_2_3`）。
 > **签名证书**：沿用历史统一证书 SHA-256 `47a5fe21543acd9e2800f0d0e89399ffca6ad8d752955c1bdb84b8d1f7da7311`。
+> **V1.5.0 Release APK**：`my-campus-schedule-v1.5.0-release.apk`（`2,165,707` Bytes / `2.07 MB`，SHA-256 `116ffbd75c4b140ceb8515eabc3514ec6339c2499ee6104c23cfe288937e0770`）。
 
-### 11.1 已完成内容
+### 11.1 已完成内容（第一阶段 + 第二阶段）
 
 1. **结构化差异同步引擎（`ScheduleDiffEngine.kt` & `ScheduleFieldNormalizer`）**：
-   - 精准识别 `UNCHANGED`、`LOCATION_CHANGED`、`TEACHER_CHANGED`、`LOCATION/TEACHER/TIME/WEEKS_CHANGED`、`SPLIT`（1→N 拆分）、`MERGED`（N→1 合并）、`ADDED`、`REMOVED`；
+   - 精准识别 `UNCHANGED`、`LOCATION_CHANGED`、`TEACHER_CHANGED`、`TIME_CHANGED`、`WEEKS_CHANGED`、`MULTI_FIELD_UPDATED`、`SPLIT`（1→N 拆分）、`MERGED`（N→1 合并）、`ADDED`、`REMOVED`；
    - 未发生变化排课严格保留原有 `CourseSessionEntity.id` 与 `CourseEntity.id`（零写盘），保证重复同步 100% 幂等，且兼容 `calendar_event_mappings` 与 `course_overrides`；
    - 统一 JSON（`parseSdpkkbListJson`）与 Excel（`CcsutScheduleExcelParser`）文本归一化（`ScheduleFieldNormalizer`），消除空格、全半角括号差异导致的跨渠道重复课程；
-   - 对同课程多节次歧义移动拒绝强行合并，安全降级为 `REMOVED + ADDED`。
-2. **本地数据保护与冲突机制（`ScheduleRepository.kt`、`ResolveWeekScheduleUseCase.kt`、`ImportViewModel.kt`、`ImportScreen.kt`）**：
-   - 移除 `REPLACE_IMPORTED_KEEP_MANUAL` 中的全量 `deleteImportedSessionsForSemester`，改用 Room 单事务差异更新，彻底根治替换同步级联删除 `CourseOverrideEntity` 的问题；
-   - 教师/教室/节次/周次变更优先原地更新 `CourseSessionEntity` / `CourseEntity`，完整保留 `MANUAL` 课程、课程备注（`note`）、色板（`color`）、单/全周调课及用户自定义开学日/作息；
-   - 检测到官方变更/取消与本地调课冲突时，提供 `ConflictResolutionPolicy`（默认 `KEEP_LOCAL_OVERRIDES`：被官方取消但存在本地修改的课程自动转为 `MANUAL` 保留；或 `ACCEPT_OFFICIAL_OVERWRITE`：以官方为准）；
-   - 修复删除全部周次后单周修改残留问题：`ScheduleRepository.deleteSession(ALL_WEEKS)` 清理单周补丁，且 `ResolveWeekScheduleUseCase` 在 `allOverride == DELETE` 时无条件跳过。
-3. **多维度数据完整性守卫（`DataCompletenessEvaluator`）**：
-   - 摒弃单一 50% 课程数锐减阈值，综合检测空结果、解析告警、`>= 25%` 或 `>= 3` 条移除、`>= 25%` 独立课程缺失、原有活跃星期整天消失及最大周次骤降；
-   - 无法确认数据完整性时强制要求人工确认，并严格禁止自动执行破坏性删除（`allowDestructiveDelete = false`）。
+   - 对同课程多节次歧义移动拒绝强行合并，安全降级为 `REMOVED + ADDED`；同步修复 `WeekMaskUtils` 对异常超范围周次（`99-120周`）的正则截断缺陷。
+2. **本地数据保护、完整性守卫与冲突机制**：
+   - 移除 `REPLACE_IMPORTED_KEEP_MANUAL` 中的全量 `deleteImportedSessionsForSemester`，改用 Room 单事务差异更新，彻底根治替换同步级联删除 `CourseOverrideEntity` 的问题，并严格隔离 `MANUAL` 与 `IMPORTED` 课程的 `CourseEntity` 所有权；
+   - 摒弃单一 50% 阈值，综合检测空结果、解析告警、`>= 25%` 或 `>= 3` 条移除、独立课程缺失、活跃星期整天消失、最大周次骤降与校历周次连续性；即使仅缺失 1–2 条课程（`REQUIRES_REMOVAL_CONFIRMATION`），亦禁止自动破坏性删除并要求人工确认；
+   - 官方变更与本地调课冲突提供 `ConflictResolutionPolicy`；官方取消课程但存在本地修改时，引入 `RemovedCourseConflictPolicy`（默认 `UNDECIDED` 拒绝静默转为仍触发提醒的手动课程，由用户显式选择 `ACCEPT_CANCELLATION` 或 `KEEP_AS_MANUAL`）；
+   - 修复删除全部周次后单周修改残留问题。
+3. **独立多学期架构与全模块联动（Room v3 非破坏性迁移）**：
+   - `SemesterEntity` 新增 `semesterCode`、`userCustomizedStartDate`、`userCustomizedTimeSlots` 与 `isCurrentForReminder`，通过 `MIGRATION_2_3` 无损升级并在启动时一次性桥接旧版全局自定义保护标记；
+   - `JwxtApiSyncScripts` 默认优先获取教务服务端官方 `xnxq`；同步新学期自动新建独立学期（含空新学期支持），绝不覆盖或混入旧学期；
+   - 周课表顶部与设置页新增液态玻璃多学期切换与管理入口，明确区分「正在查看学期」与「当前提醒学期」，确保浏览历史学期不触发过期提醒，切换学期不误删历史系统日历事件或个人日程。
 
-### 11.2 本阶段自动化测试与构建结果
+### 11.2 全量测试与构建结果
 
-- **JVM 单元测试（`./gradlew.bat testDebugUnitTest --no-daemon`）**：**68 项全部通过**（含 61 项历史回归 + 7 项 `V150DiffSyncAndDataProtectionUnitTest` 新增用例；3 项需外部本地 Excel 样本的 `RealExcelSampleVerificationTest` 按预期跳过）。
-- **Android 15 模拟器仪器化测试（`./gradlew.bat connectedDebugAndroidTest --no-daemon`）**：**32/32 全部通过**（含 26 项历史仪器测试 + 6 项 `V150DiffSyncAndDataProtectionInstrumentedTest`：ID 保留、JSON/Excel 交替、防级联删除与备注保留、冲突转手动保留、部分数据拦截删除、删全周清残留、Room 事务回滚、真实 V1.4.1 v2 脱敏库副本升级同步）。
-- **静态检查与 Release 构建**：`lintVitalRelease` 0 错误、`assembleRelease` 成功，签名指纹与 V1.4.1 完全一致。
+- **JVM 单元测试**：**71 项通过，0 失败，3 项跳过**（`RealExcelSampleVerificationTest` 因本机工作区未留存个人真实 `.xlsx` 文件按 `Assume` 跳过，已如实记录）。
+- **Android 15 模拟器仪器化测试**：**36/36 全部通过**（含真实磁盘 V1.4.1 Room v2 脱敏库副本 → Room v3 非破坏性迁移验证、多学期隔离、冲突策略、事务回滚与全量历史回归）。
+- **覆盖升级与安全审计**：真实 `v1.4.1 (vc=11)` → `v1.5.0 (vc=12)` 同签名覆盖安装通过（`UpgradeFatalCount=0`），`lintVitalRelease` 0 错误，`PrivacyBadCount=0`，`GitPrivacyBadCount=0`，`HasOverlayPerm=False`。
 
-### 11.3 未完成事项与下一阶段计划（V1.5.0 第二阶段）
+### 11.3 待真机验收与后续版本规划（V1.6.0+）
 
-- [ ] **第二阶段：多学期管理**：学期列表展示、新增/切换/编辑/删除学期、跨学期导入/同步隔离与切换后小组件/提醒/日历联动。
-- [ ] **完整回归与正式发布**：完成第二阶段开发及全量回归测试后，递增 `versionCode` / `versionName = "1.5.0"`，更新 `README.md` / `docs/DEVELOPMENT.md` / `docs/TEST_REPORT.md`，合并 `master` 并发布 `v1.5.0` GitHub Release。
+- **待真机验收**：真实校园网/流量下 V1.4.0 原生短信登录、V1.4.1/V1.5.0 无代理在线更新、以及 V1.5.0 真实多学期线上同步闭环。
+- **留待后续版本（本版本未提前开发）**：跨周调课操作 UI、批量调课、快照撤销、调课通知、课程信息扩展及 ICS 日历导出。

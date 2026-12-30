@@ -13,6 +13,11 @@ import com.personal.campus.schedule.data.local.entity.SemesterEntity
 import com.personal.campus.schedule.data.local.entity.TimeSlotEntity
 import kotlinx.coroutines.flow.Flow
 
+data class SemesterSessionCount(
+    val semesterId: Long,
+    val sessionCount: Int
+)
+
 @Dao
 interface ScheduleDao {
 
@@ -21,11 +26,26 @@ interface ScheduleDao {
     @Query("SELECT * FROM semesters ORDER BY id ASC")
     fun observeSemesters(): Flow<List<SemesterEntity>>
 
+    @Query("SELECT * FROM semesters ORDER BY id ASC")
+    suspend fun getAllSemesters(): List<SemesterEntity>
+
     @Query("SELECT * FROM semesters WHERE isActive = 1 LIMIT 1")
     fun observeActiveSemester(): Flow<SemesterEntity?>
 
     @Query("SELECT * FROM semesters WHERE isActive = 1 LIMIT 1")
     suspend fun getActiveSemester(): SemesterEntity?
+
+    @Query("SELECT * FROM semesters WHERE isCurrentForReminder = 1 LIMIT 1")
+    fun observeCurrentReminderSemester(): Flow<SemesterEntity?>
+
+    @Query("SELECT * FROM semesters WHERE isCurrentForReminder = 1 LIMIT 1")
+    suspend fun getCurrentReminderSemester(): SemesterEntity?
+
+    @Query("SELECT * FROM semesters WHERE id = :semesterId LIMIT 1")
+    suspend fun getSemesterById(semesterId: Long): SemesterEntity?
+
+    @Query("SELECT * FROM semesters WHERE semesterCode = :code AND semesterCode != '' LIMIT 1")
+    suspend fun getSemesterByCode(code: String): SemesterEntity?
 
     @Query("SELECT * FROM semesters ORDER BY id ASC LIMIT 1")
     suspend fun getFirstSemester(): SemesterEntity?
@@ -41,6 +61,25 @@ interface ScheduleDao {
 
     @Query("UPDATE semesters SET isActive = 1 WHERE id = :semesterId")
     suspend fun activateSemester(semesterId: Long)
+
+    @Query("UPDATE semesters SET isCurrentForReminder = 0")
+    suspend fun clearCurrentReminderSemesters()
+
+    @Query("UPDATE semesters SET isCurrentForReminder = 1 WHERE id = :semesterId")
+    suspend fun markCurrentReminderSemester(semesterId: Long)
+
+    @Query("DELETE FROM semesters WHERE id = :semesterId")
+    suspend fun deleteSemesterById(semesterId: Long)
+
+    @Query(
+        """
+        SELECT c.semesterId AS semesterId, COUNT(cs.id) AS sessionCount
+        FROM course_sessions cs
+        INNER JOIN courses c ON cs.courseId = c.id
+        GROUP BY c.semesterId
+        """
+    )
+    fun observeSessionCountsBySemester(): Flow<List<SemesterSessionCount>>
 
     // --- Time Slots ---
 

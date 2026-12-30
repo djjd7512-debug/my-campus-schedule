@@ -61,7 +61,7 @@ object WidgetUpdateHelper {
     ): TodayScheduleResult {
         val app = context.applicationContext as ScheduleApplication
         val repo = app.repository
-        val semester = repo.getActiveSemesterSnapshot()
+        val semester = repo.getCurrentReminderSemesterSnapshot()
         val courses = repo.getCoursesSnapshot(semester.id)
         val sessions = repo.getSessionsSnapshot(semester.id)
         val overrides = repo.getOverridesSnapshot(semester.id)

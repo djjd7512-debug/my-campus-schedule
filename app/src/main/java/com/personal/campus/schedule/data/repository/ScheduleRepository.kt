@@ -4,7 +4,9 @@ import androidx.room.withTransaction
 import com.personal.campus.schedule.data.importer.ConflictResolutionPolicy
 import com.personal.campus.schedule.data.importer.JwxtCalendarInfo
 import com.personal.campus.schedule.data.importer.JwxtSyncStateMachine
+import com.personal.campus.schedule.data.importer.RemovedCourseConflictPolicy
 import com.personal.campus.schedule.data.importer.ScheduleDiffEngine
+import com.personal.campus.schedule.data.local.dao.SemesterSessionCount
 import com.personal.campus.schedule.data.local.database.ScheduleDatabase
 import com.personal.campus.schedule.data.local.entity.CalendarEventMappingEntity
 import com.personal.campus.schedule.data.local.entity.CourseEntity
@@ -46,7 +48,10 @@ data class ImportCommitSummary(
     val removedCount: Int = 0,
     val preservedOverrideCount: Int = 0,
     val convertedToManualCount: Int = 0,
-    val blockedDeleteCount: Int = 0
+    val blockedDeleteCount: Int = 0,
+    val targetSemesterId: Long = 0L,
+    val targetSemesterName: String = "",
+    val createdNewSemester: Boolean = false
 )
 
 class ScheduleRepository(
@@ -55,7 +60,9 @@ class ScheduleRepository(
     private val dao = database.scheduleDao()
 
     val activeSemesterFlow: Flow<SemesterEntity?> = dao.observeActiveSemester()
+    val currentReminderSemesterFlow: Flow<SemesterEntity?> = dao.observeCurrentReminderSemester()
     val allSemestersFlow: Flow<List<SemesterEntity>> = dao.observeSemesters()
+    val sessionCountsBySemesterFlow: Flow<List<SemesterSessionCount>> = dao.observeSessionCountsBySemester()
 
     fun observeTimeSlots(semesterId: Long): Flow<List<TimeSlotEntity>> =
         dao.observeTimeSlots(semesterId)
@@ -70,7 +77,8 @@ class ScheduleRepository(
         dao.observeOverridesForSemester(semesterId)
 
     /**
-     * Ensures there is always an active semester with default 10-section time slots on first launch.
+     * Ensures there is always an active viewing semester and a current reminder semester,
+     * with default 10-section time slots on first launch.
      */
     suspend fun ensureInitialized(): SemesterEntity = database.withTransaction {
         val existingActive = dao.getActiveSemester()
@@ -78,16 +86,23 @@ class ScheduleRepository(
             if (dao.getTimeSlots(existingActive.id).isEmpty()) {
                 insertDefaultTimeSlots(existingActive.id)
             }
+            if (dao.getCurrentReminderSemester() == null) {
+                dao.markCurrentReminderSemester(existingActive.id)
+                return@withTransaction existingActive.copy(isCurrentForReminder = true)
+            }
             return@withTransaction existingActive
         }
 
         val first = dao.getFirstSemester()
         if (first != null) {
             dao.activateSemester(first.id)
+            if (dao.getCurrentReminderSemester() == null) {
+                dao.markCurrentReminderSemester(first.id)
+            }
             if (dao.getTimeSlots(first.id).isEmpty()) {
                 insertDefaultTimeSlots(first.id)
             }
-            return@withTransaction first.copy(isActive = true)
+            return@withTransaction dao.getSemesterById(first.id) ?: first.copy(isActive = true)
         }
 
         val defaultSemester = buildDefaultSemester()
@@ -99,17 +114,21 @@ class ScheduleRepository(
     private fun buildDefaultSemester(): SemesterEntity {
         val today = LocalDate.now()
         val year = today.year
-        val (name, startDate) = when {
-            today.monthValue >= 8 -> "$year-${year + 1}学年第1学期" to LocalDate.of(year, 9, 1)
-            today.monthValue == 1 -> "${year - 1}-${year}学年第1学期" to LocalDate.of(year - 1, 9, 1)
-            else -> "${year - 1}-${year}学年第2学期" to LocalDate.of(year, 2, 24)
+        val (name, code, startDate) = when {
+            today.monthValue >= 8 -> Triple("$year-${year + 1}学年第1学期", "$year-${year + 1}-1", LocalDate.of(year, 9, 1))
+            today.monthValue == 1 -> Triple("${year - 1}-${year}学年第1学期", "${year - 1}-$year-1", LocalDate.of(year - 1, 9, 1))
+            else -> Triple("${year - 1}-${year}学年第2学期", "${year - 1}-$year-2", LocalDate.of(year, 2, 24))
         }
         val monday = DateTimeUtils.mondayOf(startDate)
         return SemesterEntity(
             name = name,
             startDate = DateTimeUtils.formatDate(monday),
             totalWeeks = 20,
-            isActive = true
+            isActive = true,
+            semesterCode = code,
+            userCustomizedStartDate = false,
+            userCustomizedTimeSlots = false,
+            isCurrentForReminder = true
         )
     }
 
@@ -126,6 +145,159 @@ class ScheduleRepository(
     }
 
     suspend fun getActiveSemesterSnapshot(): SemesterEntity = ensureInitialized()
+
+    suspend fun getCurrentReminderSemesterSnapshot(): SemesterEntity = database.withTransaction {
+        ensureInitialized()
+        dao.getCurrentReminderSemester() ?: dao.getActiveSemester() ?: ensureInitialized()
+    }
+
+    suspend fun getAllSemestersSnapshot(): List<SemesterEntity> = dao.getAllSemesters()
+
+    suspend fun getSemesterByIdSnapshot(semesterId: Long): SemesterEntity? = dao.getSemesterById(semesterId)
+
+    suspend fun findSemesterByOfficialCodeOrName(detectedSemesterName: String?): SemesterEntity? {
+        val normalized = JwxtSyncStateMachine.normalizeSemesterKey(detectedSemesterName) ?: return null
+        dao.getSemesterByCode(normalized)?.let { return it }
+        return dao.getAllSemesters().firstOrNull { sem ->
+            JwxtSyncStateMachine.normalizeSemesterKey(sem.semesterCode.ifBlank { sem.name }) == normalized
+        }
+    }
+
+    /**
+     * One-time non-destructive bridge moving V1.3/V1.4 global DataStore customization flags
+     * onto the pre-existing semester record so future new semesters remain completely independent.
+     */
+    suspend fun migrateLegacyCustomizationFlagsIfNeeded(
+        legacyStartDate: Boolean,
+        legacyTimeSlots: Boolean
+    ) {
+        if (!legacyStartDate && !legacyTimeSlots) return
+        database.withTransaction {
+            val active = dao.getCurrentReminderSemester() ?: dao.getActiveSemester() ?: return@withTransaction
+            val updated = active.copy(
+                userCustomizedStartDate = active.userCustomizedStartDate || legacyStartDate,
+                userCustomizedTimeSlots = active.userCustomizedTimeSlots || legacyTimeSlots
+            )
+            if (updated != active) {
+                dao.updateSemester(updated)
+            }
+        }
+    }
+
+    suspend fun createSemester(
+        name: String,
+        semesterCode: String = "",
+        startDateIso: String? = null,
+        totalWeeks: Int = 20,
+        setAsViewing: Boolean = true,
+        setAsCurrentForReminder: Boolean = false,
+        timeSlots: List<Pair<String, String>>? = null
+    ): SemesterEntity = database.withTransaction {
+        val cleanName = name.trim().ifEmpty { "新学期" }
+        val resolvedCode = semesterCode.trim().ifEmpty {
+            JwxtSyncStateMachine.normalizeSemesterKey(cleanName).orEmpty()
+        }
+        val resolvedStartDate = startDateIso
+            ?.let { DateTimeUtils.parseDate(it) }
+            ?.let { DateTimeUtils.formatDate(DateTimeUtils.mondayOf(it)) }
+            ?: JwxtSyncStateMachine.defaultStartDateForSemesterCode(resolvedCode.ifBlank { cleanName })
+
+        if (setAsViewing) {
+            dao.clearActiveSemesters()
+        }
+        if (setAsCurrentForReminder) {
+            dao.clearCurrentReminderSemesters()
+        }
+
+        val entity = SemesterEntity(
+            name = cleanName,
+            startDate = resolvedStartDate,
+            totalWeeks = totalWeeks.coerceIn(1, 30),
+            isActive = setAsViewing,
+            semesterCode = resolvedCode,
+            userCustomizedStartDate = false,
+            userCustomizedTimeSlots = false,
+            isCurrentForReminder = setAsCurrentForReminder
+        )
+        val newId = dao.insertSemester(entity)
+        if (!timeSlots.isNullOrEmpty()) {
+            val validated = JwxtSyncStateMachine.validateCalendarInfo(
+                cal = JwxtCalendarInfo(
+                    startDateIso = null,
+                    totalWeeks = entity.totalWeeks,
+                    periods = timeSlots
+                )
+            )
+            if (validated.timeSlots.size >= JwxtSyncStateMachine.MIN_VALID_TIME_SLOTS) {
+                dao.insertTimeSlots(
+                    validated.timeSlots.mapIndexed { idx, (start, end) ->
+                        TimeSlotEntity(
+                            semesterId = newId,
+                            sectionNumber = idx + 1,
+                            startTime = start,
+                            endTime = end
+                        )
+                    }
+                )
+            } else {
+                insertDefaultTimeSlots(newId)
+            }
+        } else {
+            insertDefaultTimeSlots(newId)
+        }
+        entity.copy(id = newId)
+    }
+
+    /**
+     * Switches the currently VIEWED semester (WeekSchedule / Settings) without changing
+     * which semester drives active reminders, widgets, or Today agenda.
+     */
+    suspend fun switchViewingSemester(semesterId: Long) {
+        database.withTransaction {
+            val target = dao.getSemesterById(semesterId) ?: return@withTransaction
+            dao.clearActiveSemesters()
+            dao.activateSemester(target.id)
+            if (dao.getTimeSlots(target.id).isEmpty()) {
+                insertDefaultTimeSlots(target.id)
+            }
+        }
+    }
+
+    /**
+     * Explicitly promotes [semesterId] to be the current semester used for reminders,
+     * Today agenda, widgets, and automatic system calendar sync.
+     */
+    suspend fun setCurrentReminderSemester(semesterId: Long) {
+        database.withTransaction {
+            val target = dao.getSemesterById(semesterId) ?: return@withTransaction
+            dao.clearCurrentReminderSemesters()
+            dao.markCurrentReminderSemester(target.id)
+        }
+    }
+
+    /**
+     * Deletes a semester and its scoped data. Refuses to delete the last remaining semester.
+     */
+    suspend fun deleteSemester(semesterId: Long): Boolean = database.withTransaction {
+        val all = dao.getAllSemesters()
+        if (all.size <= 1) return@withTransaction false
+        val target = all.firstOrNull { it.id == semesterId } ?: return@withTransaction false
+
+        dao.deleteCalendarMappingsForSemester(semesterId)
+        dao.deleteSemesterById(semesterId)
+
+        val remaining = dao.getAllSemesters()
+        val fallback = remaining.lastOrNull() ?: return@withTransaction true
+        if (target.isActive) {
+            dao.clearActiveSemesters()
+            dao.activateSemester(fallback.id)
+        }
+        if (target.isCurrentForReminder) {
+            dao.clearCurrentReminderSemesters()
+            dao.markCurrentReminderSemester(fallback.id)
+        }
+        true
+    }
 
     suspend fun getCoursesSnapshot(semesterId: Long): List<CourseEntity> =
         dao.getCourses(semesterId)
@@ -161,25 +333,49 @@ class ScheduleRepository(
         semesterId: Long,
         name: String,
         startDateIso: String,
-        totalWeeks: Int
+        totalWeeks: Int,
+        markStartDateCustomized: Boolean? = null
     ) {
         database.withTransaction {
-            val active = dao.getActiveSemester() ?: return@withTransaction
-            if (active.id != semesterId) return@withTransaction
+            val target = dao.getSemesterById(semesterId) ?: return@withTransaction
             val normalizedMonday = DateTimeUtils.parseDate(startDateIso)
                 ?.let { DateTimeUtils.formatDate(DateTimeUtils.mondayOf(it)) }
-                ?: active.startDate
+                ?: target.startDate
+            val cleanName = name.trim().ifEmpty { target.name }
+            val updatedCode = JwxtSyncStateMachine.normalizeSemesterKey(cleanName)
+                ?.takeIf { Regex("""^\d{4}-\d{4}-[12]$""").matches(it) }
+                ?: target.semesterCode
+            val customStartFlag = markStartDateCustomized
+                ?: (target.userCustomizedStartDate || normalizedMonday != target.startDate)
             dao.updateSemester(
-                active.copy(
-                    name = name.trim().ifEmpty { active.name },
+                target.copy(
+                    name = cleanName,
                     startDate = normalizedMonday,
-                    totalWeeks = totalWeeks.coerceIn(1, 30)
+                    totalWeeks = totalWeeks.coerceIn(1, 30),
+                    semesterCode = updatedCode,
+                    userCustomizedStartDate = customStartFlag
                 )
             )
         }
     }
 
-    suspend fun updateTimeSlots(semesterId: Long, slots: List<TimeSlotEntity>) {
+    suspend fun setSemesterCustomizationFlags(
+        semesterId: Long,
+        userCustomizedStartDate: Boolean? = null,
+        userCustomizedTimeSlots: Boolean? = null
+    ) {
+        database.withTransaction {
+            val target = dao.getSemesterById(semesterId) ?: return@withTransaction
+            dao.updateSemester(
+                target.copy(
+                    userCustomizedStartDate = userCustomizedStartDate ?: target.userCustomizedStartDate,
+                    userCustomizedTimeSlots = userCustomizedTimeSlots ?: target.userCustomizedTimeSlots
+                )
+            )
+        }
+    }
+
+    suspend fun updateTimeSlots(semesterId: Long, slots: List<TimeSlotEntity>, markCustomized: Boolean = true) {
         database.withTransaction {
             dao.deleteTimeSlotsForSemester(semesterId)
             val normalized = slots
@@ -193,6 +389,13 @@ class ScheduleRepository(
                     )
                 }
             dao.insertTimeSlots(normalized)
+            if (markCustomized) {
+                dao.getSemesterById(semesterId)?.let { sem ->
+                    if (!sem.userCustomizedTimeSlots) {
+                        dao.updateSemester(sem.copy(userCustomizedTimeSlots = true))
+                    }
+                }
+            }
         }
     }
 
@@ -200,6 +403,11 @@ class ScheduleRepository(
         database.withTransaction {
             dao.deleteTimeSlotsForSemester(semesterId)
             insertDefaultTimeSlots(semesterId)
+            dao.getSemesterById(semesterId)?.let { sem ->
+                if (sem.userCustomizedTimeSlots) {
+                    dao.updateSemester(sem.copy(userCustomizedTimeSlots = false))
+                }
+            }
         }
     }
 
@@ -252,17 +460,32 @@ class ScheduleRepository(
             )
 
             if (session.source == SessionSource.MANUAL && scope == EditScope.ALL_WEEKS) {
-                // Directly update manual course & session, clear stale all-week override
-                dao.updateCourse(
-                    course.copy(
-                        name = input.name.trim(),
-                        teacher = input.teacher.trim(),
-                        color = input.colorIndex.coerceIn(0, 11),
-                        note = input.note.trim()
+                // Ensure MANUAL course ownership is strictly isolated from any IMPORTED session
+                val siblingSessions = dao.getSessionsByCourseId(course.id)
+                val targetCourseId = if (siblingSessions.any { it.id != session.id && it.source == SessionSource.IMPORTED }) {
+                    dao.insertCourse(
+                        CourseEntity(
+                            semesterId = course.semesterId,
+                            name = input.name.trim(),
+                            teacher = input.teacher.trim(),
+                            color = input.colorIndex.coerceIn(0, 11),
+                            note = input.note.trim()
+                        )
                     )
-                )
+                } else {
+                    dao.updateCourse(
+                        course.copy(
+                            name = input.name.trim(),
+                            teacher = input.teacher.trim(),
+                            color = input.colorIndex.coerceIn(0, 11),
+                            note = input.note.trim()
+                        )
+                    )
+                    course.id
+                }
                 dao.updateSession(
                     session.copy(
+                        courseId = targetCourseId,
                         dayOfWeek = input.dayOfWeek.coerceIn(1, 7),
                         startSection = input.startSection.coerceAtLeast(1),
                         endSection = input.endSection.coerceAtLeast(input.startSection),
@@ -387,9 +610,13 @@ class ScheduleRepository(
 
     /**
      * Commits parsed candidates atomically inside a Room transaction.
+     * - Multi-semester isolation: when [createNewSemesterIfDifferent] is true and [preview.detectedSemesterName]
+     *   matches an official semester code that does not exist yet, creates a brand-new independent [SemesterEntity]
+     *   instead of overwriting or renaming the existing semester. If an existing semester matches the official code,
+     *   syncs strictly into that matching semester!
      * - MERGE_SKIP_DUPLICATES: preserves all existing courses & overrides, skips identical sessions.
      * - REPLACE_IMPORTED_KEEP_MANUAL: performs structural diff sync (preserving unchanged IDs,
-     *   MANUAL courses, notes, and user overrides per [conflictPolicy], never bulk-deleting).
+     *   MANUAL courses, notes, and user overrides per [conflictPolicy] & [removedConflictPolicy], never bulk-deleting).
      * - Optionally updates TimeSlotEntity atomically ONLY when [applyDetectedTimeSlots] is true
      *   and [detectedTimeSlots] passes strict consistency validation.
      */
@@ -402,83 +629,181 @@ class ScheduleRepository(
         applyDetectedTimeSlots: Boolean = false,
         detectedTimeSlots: List<Pair<String, String>> = preview.detectedTimeSlots,
         conflictPolicy: ConflictResolutionPolicy = ConflictResolutionPolicy.KEEP_LOCAL_OVERRIDES,
-        allowDestructiveDelete: Boolean = true
+        allowDestructiveDelete: Boolean = true,
+        removedConflictPolicy: RemovedCourseConflictPolicy = RemovedCourseConflictPolicy.UNDECIDED,
+        createNewSemesterIfDifferent: Boolean = false,
+        switchViewingToTargetSemester: Boolean = false,
+        setTargetAsCurrentReminder: Boolean = false
     ): ImportCommitSummary = database.withTransaction {
-        val semester = dao.getActiveSemester()
-        if (semester != null && semester.id == semesterId) {
-            val newName = if (applyDetectedSemesterMeta) {
-                preview.detectedSemesterName ?: semester.name
-            } else {
-                semester.name
-            }
-            val newTotalWeeks = if (applyDetectedSemesterMeta &&
-                preview.detectedMaxWeek in JwxtSyncStateMachine.MIN_VALID_SEMESTER_WEEKS..JwxtSyncStateMachine.MAX_VALID_SEMESTER_WEEKS
-            ) {
-                if (JwxtSyncStateMachine.isSemesterChanged(semester.name, preview.detectedSemesterName)) {
-                    preview.detectedMaxWeek
-                } else {
-                    maxOf(semester.totalWeeks, preview.detectedMaxWeek).coerceAtMost(JwxtSyncStateMachine.MAX_VALID_SEMESTER_WEEKS)
-                }
-            } else {
-                semester.totalWeeks
-            }
-            val newStartDate = confirmedStartDateIso
-                ?.let { DateTimeUtils.parseDate(it) }
-                ?.let { DateTimeUtils.formatDate(DateTimeUtils.mondayOf(it)) }
-                ?: semester.startDate
+        var createdNewSemester = false
+        val detectedCode = JwxtSyncStateMachine.normalizeSemesterKey(preview.detectedSemesterName)
+            ?.takeIf { Regex("""^\d{4}-\d{4}-[12]$""").matches(it) }
 
-            if (newName != semester.name || newTotalWeeks != semester.totalWeeks || newStartDate != semester.startDate) {
-                dao.updateSemester(
-                    semester.copy(
-                        name = newName,
-                        startDate = newStartDate,
-                        totalWeeks = newTotalWeeks
-                    )
+        var targetSemester = dao.getSemesterById(semesterId) ?: dao.getActiveSemester() ?: ensureInitialized()
+
+        if (createNewSemesterIfDifferent && detectedCode != null) {
+            val matchedExisting = dao.getSemesterByCode(detectedCode) ?: dao.getAllSemesters().firstOrNull { sem ->
+                JwxtSyncStateMachine.normalizeSemesterKey(sem.semesterCode.ifBlank { sem.name }) == detectedCode
+            }
+            if (matchedExisting != null) {
+                targetSemester = matchedExisting
+            } else {
+                // Brand-new official semester: create an independent record without mutating existing semesters!
+                val newSemName = preview.detectedSemesterName?.trim()?.ifEmpty { null }
+                    ?: JwxtSyncStateMachine.formatXnxqToSemesterName(detectedCode)
+                    ?: detectedCode
+                val newStartDate = confirmedStartDateIso
+                    ?.let { DateTimeUtils.parseDate(it) }
+                    ?.let { DateTimeUtils.formatDate(DateTimeUtils.mondayOf(it)) }
+                    ?: preview.detectedStartDateIso
+                        ?.let { DateTimeUtils.parseDate(it) }
+                        ?.let { DateTimeUtils.formatDate(DateTimeUtils.mondayOf(it)) }
+                    ?: JwxtSyncStateMachine.defaultStartDateForSemesterCode(detectedCode)
+                val newTotalWeeks = preview.detectedMaxWeek
+                    .takeIf { it in JwxtSyncStateMachine.MIN_VALID_SEMESTER_WEEKS..JwxtSyncStateMachine.MAX_VALID_SEMESTER_WEEKS }
+                    ?: 20
+
+                if (switchViewingToTargetSemester) {
+                    dao.clearActiveSemesters()
+                }
+                if (setTargetAsCurrentReminder) {
+                    dao.clearCurrentReminderSemesters()
+                }
+                val newEntity = SemesterEntity(
+                    name = newSemName,
+                    startDate = newStartDate,
+                    totalWeeks = newTotalWeeks,
+                    isActive = switchViewingToTargetSemester,
+                    semesterCode = detectedCode,
+                    userCustomizedStartDate = false,
+                    userCustomizedTimeSlots = false,
+                    isCurrentForReminder = setTargetAsCurrentReminder
+                )
+                val newId = dao.insertSemester(newEntity)
+                insertDefaultTimeSlots(newId)
+                targetSemester = newEntity.copy(id = newId)
+                createdNewSemester = true
+            }
+        }
+
+        val resolvedSemesterId = targetSemester.id
+
+        if (!createdNewSemester) {
+            if (switchViewingToTargetSemester && !targetSemester.isActive) {
+                dao.clearActiveSemesters()
+                dao.activateSemester(resolvedSemesterId)
+                targetSemester = targetSemester.copy(isActive = true)
+            }
+            if (setTargetAsCurrentReminder && !targetSemester.isCurrentForReminder) {
+                dao.clearCurrentReminderSemesters()
+                dao.markCurrentReminderSemester(resolvedSemesterId)
+                targetSemester = targetSemester.copy(isCurrentForReminder = true)
+            }
+        }
+
+        // Update target semester metadata safely (never renaming an old semester to a different official semester when isolated)
+        val sameOrEmptySemester = !createNewSemesterIfDifferent ||
+            !JwxtSyncStateMachine.isSemesterChanged(targetSemester.semesterCode.ifBlank { targetSemester.name }, preview.detectedSemesterName)
+        val newName = if (applyDetectedSemesterMeta && sameOrEmptySemester) {
+            preview.detectedSemesterName ?: targetSemester.name
+        } else {
+            targetSemester.name
+        }
+        val newCode = if (targetSemester.semesterCode.isBlank() && detectedCode != null && sameOrEmptySemester) {
+            detectedCode
+        } else {
+            targetSemester.semesterCode
+        }
+        val newTotalWeeks = if (applyDetectedSemesterMeta &&
+            preview.detectedMaxWeek in JwxtSyncStateMachine.MIN_VALID_SEMESTER_WEEKS..JwxtSyncStateMachine.MAX_VALID_SEMESTER_WEEKS
+        ) {
+            if (createdNewSemester || JwxtSyncStateMachine.isSemesterChanged(targetSemester.name, preview.detectedSemesterName)) {
+                preview.detectedMaxWeek
+            } else {
+                maxOf(targetSemester.totalWeeks, preview.detectedMaxWeek).coerceAtMost(JwxtSyncStateMachine.MAX_VALID_SEMESTER_WEEKS)
+            }
+        } else {
+            targetSemester.totalWeeks
+        }
+        val newStartDate = confirmedStartDateIso
+            ?.let { DateTimeUtils.parseDate(it) }
+            ?.let { DateTimeUtils.formatDate(DateTimeUtils.mondayOf(it)) }
+            ?: targetSemester.startDate
+
+        if (newName != targetSemester.name ||
+            newTotalWeeks != targetSemester.totalWeeks ||
+            newStartDate != targetSemester.startDate ||
+            newCode != targetSemester.semesterCode
+        ) {
+            targetSemester = targetSemester.copy(
+                name = newName,
+                startDate = newStartDate,
+                totalWeeks = newTotalWeeks,
+                semesterCode = newCode
+            )
+            dao.updateSemester(targetSemester)
+        }
+
+        // Defense-in-depth strict validation before writing official time slots to Room
+        if (applyDetectedTimeSlots && detectedTimeSlots.isNotEmpty()) {
+            val validated = JwxtSyncStateMachine.validateCalendarInfo(
+                cal = JwxtCalendarInfo(
+                    startDateIso = null,
+                    totalWeeks = newTotalWeeks,
+                    periods = detectedTimeSlots
+                )
+            )
+            if (validated.timeSlots.size >= JwxtSyncStateMachine.MIN_VALID_TIME_SLOTS) {
+                dao.deleteTimeSlotsForSemester(resolvedSemesterId)
+                dao.insertTimeSlots(
+                    validated.timeSlots.mapIndexed { idx, (start, end) ->
+                        TimeSlotEntity(
+                            semesterId = resolvedSemesterId,
+                            sectionNumber = idx + 1,
+                            startTime = start,
+                            endTime = end
+                        )
+                    }
                 )
             }
+        }
 
-            // Defense-in-depth strict validation before writing official time slots to Room
-            if (applyDetectedTimeSlots && detectedTimeSlots.isNotEmpty()) {
-                val validated = JwxtSyncStateMachine.validateCalendarInfo(
-                    cal = JwxtCalendarInfo(
-                        startDateIso = null,
-                        totalWeeks = newTotalWeeks,
-                        periods = detectedTimeSlots
-                    )
-                )
-                if (validated.timeSlots.size >= JwxtSyncStateMachine.MIN_VALID_TIME_SLOTS) {
-                    dao.deleteTimeSlotsForSemester(semesterId)
-                    dao.insertTimeSlots(
-                        validated.timeSlots.mapIndexed { idx, (start, end) ->
-                            TimeSlotEntity(
-                                semesterId = semesterId,
-                                sectionNumber = idx + 1,
-                                startTime = start,
-                                endTime = end
-                            )
-                        }
-                    )
-                }
-            }
+        // Allow empty newly-created semester cleanly without touching any existing semester's data
+        if (preview.candidates.isEmpty() && createdNewSemester) {
+            return@withTransaction ImportCommitSummary(
+                insertedCount = 0,
+                skippedDuplicateCount = 0,
+                targetSemesterId = resolvedSemesterId,
+                targetSemesterName = targetSemester.name,
+                createdNewSemester = true
+            )
         }
 
         if (mode == ImportMode.REPLACE_IMPORTED_KEEP_MANUAL) {
             return@withTransaction commitDiffSyncInTransaction(
-                semesterId = semesterId,
+                semesterId = resolvedSemesterId,
+                semesterName = targetSemester.name,
+                createdNewSemester = createdNewSemester,
                 candidates = preview.candidates,
                 conflictPolicy = conflictPolicy,
-                allowDestructiveDelete = allowDestructiveDelete
+                allowDestructiveDelete = allowDestructiveDelete,
+                removedConflictPolicy = removedConflictPolicy
             )
         }
 
-        val existingKeys = buildExistingSemanticKeys(semesterId).toMutableSet()
-        val existingCourses = dao.getCourses(semesterId)
+        val existingKeys = buildExistingSemanticKeys(resolvedSemesterId).toMutableSet()
+        val existingCourses = dao.getCourses(resolvedSemesterId)
+        val existingSessions = dao.getSessionsForSemester(resolvedSemesterId)
+        val manualCourseIds = existingSessions.filter { it.source == SessionSource.MANUAL }.map { it.courseId }.toSet()
         val courseByNameTeacher = HashMap<Pair<String, String>, CourseEntity>()
         val colorByCourseName = HashMap<String, Int>()
         for (c in existingCourses) {
             val cName = ScheduleFieldNormalizer.canonicalKeyPart(c.name)
             val cTeacher = ScheduleFieldNormalizer.canonicalKeyPart(c.teacher)
-            courseByNameTeacher[cName to cTeacher] = c
+            // Strict ownership isolation: IMPORTED sessions NEVER reuse a CourseEntity owned by MANUAL sessions
+            if (c.id !in manualCourseIds) {
+                courseByNameTeacher[cName to cTeacher] = c
+            }
             colorByCourseName.putIfAbsent(cName, c.color)
         }
 
@@ -493,7 +818,7 @@ class ScheduleRepository(
             }
 
             val courseEntity = resolveOrCreateCourseEntity(
-                semesterId = semesterId,
+                semesterId = resolvedSemesterId,
                 candidate = candidate,
                 courseByNameTeacher = courseByNameTeacher,
                 colorByCourseName = colorByCourseName
@@ -517,15 +842,21 @@ class ScheduleRepository(
         ImportCommitSummary(
             insertedCount = inserted,
             skippedDuplicateCount = skipped,
-            unchangedCount = skipped
+            unchangedCount = skipped,
+            targetSemesterId = resolvedSemesterId,
+            targetSemesterName = targetSemester.name,
+            createdNewSemester = createdNewSemester
         )
     }
 
     private suspend fun commitDiffSyncInTransaction(
         semesterId: Long,
+        semesterName: String,
+        createdNewSemester: Boolean,
         candidates: List<ImportCourseCandidate>,
         conflictPolicy: ConflictResolutionPolicy,
-        allowDestructiveDelete: Boolean
+        allowDestructiveDelete: Boolean,
+        removedConflictPolicy: RemovedCourseConflictPolicy
     ): ImportCommitSummary {
         val existingCourses = dao.getCourses(semesterId)
         val existingSessions = dao.getSessionsForSemester(semesterId)
@@ -538,12 +869,16 @@ class ScheduleRepository(
             incomingCandidates = candidates
         )
 
+        // Strict ownership isolation: IMPORTED sessions NEVER share CourseEntity rows with MANUAL sessions
+        val manualCourseIds = existingSessions.filter { it.source == SessionSource.MANUAL }.map { it.courseId }.toSet()
         val courseByNameTeacher = HashMap<Pair<String, String>, CourseEntity>()
         val colorByCourseName = HashMap<String, Int>()
         for (c in existingCourses) {
             val cName = ScheduleFieldNormalizer.canonicalKeyPart(c.name)
             val cTeacher = ScheduleFieldNormalizer.canonicalKeyPart(c.teacher)
-            courseByNameTeacher[cName to cTeacher] = c
+            if (c.id !in manualCourseIds) {
+                courseByNameTeacher[cName to cTeacher] = c
+            }
             colorByCourseName.putIfAbsent(cName, c.color)
         }
 
@@ -743,17 +1078,35 @@ class ScheduleRepository(
             inserted++
         }
 
-        // 6. REMOVED (strictly guarded by allowDestructiveDelete & conflictPolicy)
+        // 6. REMOVED (strictly guarded by allowDestructiveDelete & explicit removedConflictPolicy)
         for (rem in diff.removed) {
             if (!allowDestructiveDelete) {
                 blockedDeletes++
                 preservedOverrides += rem.overrides.size
                 continue
             }
-            if (rem.overrides.isNotEmpty() && conflictPolicy == ConflictResolutionPolicy.KEEP_LOCAL_OVERRIDES) {
-                dao.updateSession(rem.session.copy(source = SessionSource.MANUAL))
-                convertedToManual++
-                preservedOverrides += rem.overrides.size
+            if (rem.overrides.isNotEmpty()) {
+                when (removedConflictPolicy) {
+                    RemovedCourseConflictPolicy.UNDECIDED -> {
+                        throw IllegalStateException("官方已取消「${rem.course.name}」但本地存在调课记录，请明确选择保留为手动课程或接受取消")
+                    }
+                    RemovedCourseConflictPolicy.KEEP_AS_MANUAL -> {
+                        // Isolate CourseEntity ownership if shared with other IMPORTED sessions
+                        val siblings = dao.getSessionsByCourseId(rem.course.id)
+                        val manualCourseId = if (siblings.any { it.id != rem.session.id && it.source == SessionSource.IMPORTED }) {
+                            dao.insertCourse(rem.course.copy(id = 0L))
+                        } else {
+                            rem.course.id
+                        }
+                        dao.updateSession(rem.session.copy(courseId = manualCourseId, source = SessionSource.MANUAL))
+                        convertedToManual++
+                        preservedOverrides += rem.overrides.size
+                    }
+                    RemovedCourseConflictPolicy.ACCEPT_CANCELLATION -> {
+                        dao.deleteSessionById(rem.session.id)
+                        removed++
+                    }
+                }
             } else {
                 dao.deleteSessionById(rem.session.id)
                 removed++
@@ -770,7 +1123,10 @@ class ScheduleRepository(
             removedCount = removed,
             preservedOverrideCount = preservedOverrides,
             convertedToManualCount = convertedToManual,
-            blockedDeleteCount = blockedDeletes
+            blockedDeleteCount = blockedDeletes,
+            targetSemesterId = semesterId,
+            targetSemesterName = semesterName,
+            createdNewSemester = createdNewSemester
         )
     }
 
@@ -787,14 +1143,16 @@ class ScheduleRepository(
         val newNameKey = ScheduleFieldNormalizer.canonicalKeyPart(newNameDisplay)
         val newTeacherKey = ScheduleFieldNormalizer.canonicalKeyPart(newTeacherDisplay)
 
-        if (oldTeacherKey == newTeacherKey) {
+        val sessionsUsingOld = dao.getSessionsByCourseId(oldCourse.id)
+        val oldSharedWithManual = sessionsUsingOld.any { it.source == SessionSource.MANUAL }
+
+        if (oldTeacherKey == newTeacherKey && !oldSharedWithManual) {
             return oldCourse
         }
 
         courseByNameTeacher[newNameKey to newTeacherKey]?.let { return it }
 
-        val sessionsUsingOld = dao.getSessionsByCourseId(oldCourse.id)
-        if (sessionsUsingOld.size <= 1) {
+        if (sessionsUsingOld.size <= 1 && !oldSharedWithManual) {
             val updatedCourse = oldCourse.copy(teacher = newTeacherDisplay)
             dao.updateCourse(updatedCourse)
             courseByNameTeacher.remove(newNameKey to oldTeacherKey)

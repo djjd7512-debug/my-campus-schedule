@@ -77,6 +77,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.personal.campus.schedule.BuildConfig
+import com.personal.campus.schedule.data.local.entity.SemesterEntity
 import com.personal.campus.schedule.data.local.entity.TimeSlotEntity
 import com.personal.campus.schedule.data.update.UpdatePhase
 import com.personal.campus.schedule.data.update.UpdateRoutePreference
@@ -108,6 +109,8 @@ fun SettingsScreen(
     val glassConfig = LocalLiquidGlassConfig.current
 
     var showSemesterDialog by remember { mutableStateOf(false) }
+    var showCreateSemesterDialog by remember { mutableStateOf(false) }
+    var pendingDeleteSemester by remember { mutableStateOf<SemesterEntity?>(null) }
     var showTimeSlotsDialog by remember { mutableStateOf(false) }
     var showReadCalendarsDialog by remember { mutableStateOf(false) }
     var showTargetCalendarDialog by remember { mutableStateOf(false) }
@@ -252,6 +255,128 @@ fun SettingsScreen(
                             onClick = { showTimeSlotsDialog = true },
                             modifier = Modifier.weight(1f)
                         )
+                    }
+
+                    LiquidGlassDivider(modifier = Modifier.padding(vertical = 10.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "多学期管理 (${state.allSemesters.size})",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = glassColors.textPrimary
+                            )
+                            Text(
+                                text = "各学期课表、开学日、作息与调课完全独立",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = glassColors.textSecondary
+                            )
+                        }
+                        LiquidGlassChip(
+                            text = "+ 新建学期",
+                            selected = true,
+                            onClick = { showCreateSemesterDialog = true }
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    val orderedSemesters = state.allSemesters.sortedWith(
+                        compareByDescending<SemesterEntity> { it.semesterCode.ifBlank { it.name } }
+                            .thenByDescending { it.id }
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        orderedSemesters.forEach { sem ->
+                            val isViewing = sem.id == semester.id
+                            val isReminder = sem.id == state.currentReminderSemesterId
+                            val count = state.sessionCountBySemester[sem.id] ?: 0
+                            LiquidGlassSurface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        if (!isViewing) {
+                                            viewModel.switchViewingSemester(sem.id)
+                                            feedbackBanner = "已切换查看「${sem.name}」"
+                                        }
+                                    },
+                                shape = RoundedCornerShape(16.dp),
+                                style = if (isViewing) GlassSurfaceStyle.TINTED_ACCENT else GlassSurfaceStyle.CARD,
+                                elevation = 2.dp,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+                            ) {
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = sem.name,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.Medium,
+                                            color = glassColors.textPrimary,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        if (isViewing) {
+                                            Text(
+                                                text = "查看中",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = glassColors.accent
+                                            )
+                                        }
+                                        if (isReminder) {
+                                            Text(
+                                                text = "当前提醒",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = glassColors.accentSecondary
+                                            )
+                                        }
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(
+                                            text = "${sem.startDate} · ${sem.totalWeeks}周 · ${count}节",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = glassColors.textSecondary
+                                        )
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            if (!isReminder) {
+                                                Text(
+                                                    text = "设为提醒学期",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = glassColors.accent,
+                                                    modifier = Modifier
+                                                        .clip(CircleShape)
+                                                        .clickable {
+                                                            viewModel.setCurrentReminderSemester(sem.id) { msg ->
+                                                                feedbackBanner = msg
+                                                            }
+                                                        }
+                                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                            if (state.allSemesters.size > 1) {
+                                                Text(
+                                                    text = "删除",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = glassColors.error,
+                                                    modifier = Modifier
+                                                        .clip(CircleShape)
+                                                        .clickable { pendingDeleteSemester = sem }
+                                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -974,6 +1099,139 @@ fun SettingsScreen(
                         viewModel.setSelectedReadCalendarIds(toSave)
                         showReadCalendarsDialog = false
                         feedbackBanner = "已更新参与读取的系统日历来源"
+                    }
+                )
+            }
+        )
+    }
+
+    // Dialog: Create New Independent Semester
+    if (showCreateSemesterDialog) {
+        var newName by remember { mutableStateOf("") }
+        var newStartDate by remember { mutableStateOf(DateTimeUtils.formatDate(DateTimeUtils.mondayOf(LocalDate.now()))) }
+        var newTotalWeeksText by remember { mutableStateOf("20") }
+        var newAsReminder by remember { mutableStateOf(false) }
+
+        LiquidGlassDialog(
+            onDismissRequest = { showCreateSemesterDialog = false },
+            title = {
+                Text("新建独立学期", style = MaterialTheme.typography.titleMedium, color = glassColors.textPrimary)
+            },
+            content = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = newName,
+                        onValueChange = { newName = it },
+                        label = { Text("学期名称（如 2026-2027学年第2学期）") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text("第一周周一", style = MaterialTheme.typography.labelMedium, color = glassColors.textSecondary)
+                            Text(newStartDate, style = MaterialTheme.typography.bodyMedium, color = glassColors.accent)
+                        }
+                        LiquidGlassChip(
+                            text = "选择日期",
+                            selected = true,
+                            onClick = {
+                                val d = DateTimeUtils.parseDate(newStartDate) ?: LocalDate.now()
+                                DatePickerDialog(
+                                    context,
+                                    { _, y, m, day ->
+                                        newStartDate = DateTimeUtils.formatDate(DateTimeUtils.mondayOf(LocalDate.of(y, m + 1, day)))
+                                    },
+                                    d.year,
+                                    d.monthValue - 1,
+                                    d.dayOfMonth
+                                ).show()
+                            }
+                        )
+                    }
+                    OutlinedTextField(
+                        value = newTotalWeeksText,
+                        onValueChange = { newTotalWeeksText = it.filter { ch -> ch.isDigit() }.take(2) },
+                        label = { Text("学期总周数 (1-30)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { newAsReminder = !newAsReminder },
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Checkbox(
+                            checked = newAsReminder,
+                            onCheckedChange = { newAsReminder = it },
+                            colors = CheckboxDefaults.colors(checkedColor = glassColors.accent)
+                        )
+                        Text(
+                            text = "同时设为当前提醒与今日日程学期",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = glassColors.textPrimary
+                        )
+                    }
+                }
+            },
+            actions = {
+                LiquidGlassButton(
+                    text = "取消",
+                    primary = false,
+                    height = 38.dp,
+                    onClick = { showCreateSemesterDialog = false }
+                )
+                LiquidGlassButton(
+                    text = "创建",
+                    primary = true,
+                    enabled = newName.trim().isNotEmpty(),
+                    height = 38.dp,
+                    onClick = {
+                        val weeks = (newTotalWeeksText.toIntOrNull() ?: 20).coerceIn(1, 30)
+                        viewModel.createNewSemester(newName.trim(), newStartDate, weeks, newAsReminder) { msg ->
+                            feedbackBanner = msg
+                        }
+                        showCreateSemesterDialog = false
+                    }
+                )
+            }
+        )
+    }
+
+    // Dialog: Delete Semester Confirmation
+    pendingDeleteSemester?.let { targetSem ->
+        LiquidGlassDialog(
+            onDismissRequest = { pendingDeleteSemester = null },
+            title = {
+                Text("删除「${targetSem.name}」", style = MaterialTheme.typography.titleMedium, color = glassColors.textPrimary)
+            },
+            content = {
+                Text(
+                    text = "将删除该学期下的全部课程、排课、调课记录与独立作息，不影响其他学期数据及系统日历中已同步的事件。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = glassColors.textSecondary
+                )
+            },
+            actions = {
+                LiquidGlassButton(
+                    text = "取消",
+                    primary = false,
+                    height = 38.dp,
+                    onClick = { pendingDeleteSemester = null }
+                )
+                LiquidGlassButton(
+                    text = "确认删除",
+                    primary = true,
+                    destructive = true,
+                    height = 38.dp,
+                    onClick = {
+                        viewModel.deleteSemester(targetSem.id) { msg -> feedbackBanner = msg }
+                        pendingDeleteSemester = null
                     }
                 )
             }

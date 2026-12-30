@@ -29,6 +29,10 @@ import java.time.LocalDate
 data class WeekScheduleUiState(
     val isLoading: Boolean = true,
     val semester: SemesterEntity? = null,
+    val allSemesters: List<SemesterEntity> = emptyList(),
+    val sessionCountBySemester: Map<Long, Int> = emptyMap(),
+    val currentReminderSemester: SemesterEntity? = null,
+    val semesterSessionCount: Int = 0,
     val currentWeekStatus: WeekStatus = WeekStatus(1, 1, SemesterTimeState.IN_PROGRESS),
     val selectedWeek: Int = 1,
     val weekDates: List<LocalDate> = emptyList(),
@@ -36,7 +40,12 @@ data class WeekScheduleUiState(
     val timeSlots: List<TimeSlotEntity> = emptyList(),
     val courses: List<ScheduledCourseItem> = emptyList(),
     val showNonCurrentWeek: Boolean = false
-)
+) {
+    val isViewingNonReminderSemester: Boolean
+        get() = semester != null &&
+            currentReminderSemester != null &&
+            semester.id != currentReminderSemester.id
+}
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class WeekScheduleViewModel(application: Application) : AndroidViewModel(application) {
@@ -70,12 +79,25 @@ class WeekScheduleViewModel(application: Application) : AndroidViewModel(applica
         }
     }
 
+    private val multiSemesterMetaFlow = combine(
+        repository.allSemestersFlow,
+        repository.sessionCountsBySemesterFlow,
+        repository.currentReminderSemesterFlow
+    ) { allSemesters, counts, reminderSem ->
+        MultiSemesterMeta(
+            allSemesters = allSemesters,
+            sessionCountBySemester = counts.associate { it.semesterId to it.sessionCount },
+            currentReminderSemester = reminderSem
+        )
+    }
+
     val uiState: StateFlow<WeekScheduleUiState> = combine(
         activeDataFlow,
+        multiSemesterMetaFlow,
         selectedWeekOverride,
         preferences.settingsFlow,
         todayFlow
-    ) { bundle, weekOverride, settings, today ->
+    ) { bundle, multiMeta, weekOverride, settings, today ->
         if (bundle == null) {
             WeekScheduleUiState(isLoading = true, today = today)
         } else {
@@ -98,6 +120,10 @@ class WeekScheduleViewModel(application: Application) : AndroidViewModel(applica
             WeekScheduleUiState(
                 isLoading = false,
                 semester = semester,
+                allSemesters = multiMeta.allSemesters,
+                sessionCountBySemester = multiMeta.sessionCountBySemester,
+                currentReminderSemester = multiMeta.currentReminderSemester,
+                semesterSessionCount = bundle.sessions.size,
                 currentWeekStatus = weekStatus,
                 selectedWeek = displayWeek,
                 weekDates = dates,
@@ -132,6 +158,43 @@ class WeekScheduleViewModel(application: Application) : AndroidViewModel(applica
 
     fun backToCurrentWeek() {
         selectedWeekOverride.value = null
+    }
+
+    fun switchViewingSemester(semesterId: Long) {
+        viewModelScope.launch {
+            repository.switchViewingSemester(semesterId)
+            selectedWeekOverride.value = null
+        }
+    }
+
+    fun setCurrentReminderSemester(semesterId: Long) {
+        viewModelScope.launch {
+            repository.setCurrentReminderSemester(semesterId)
+            WidgetUpdateHelper.refreshAllWidgets(app)
+            ReminderScheduler.rescheduleAllAsync(app, triggerAutoCalendarSync = true)
+        }
+    }
+
+    fun returnToCurrentReminderSemester() {
+        val reminderId = uiState.value.currentReminderSemester?.id ?: return
+        switchViewingSemester(reminderId)
+    }
+
+    fun createSemester(name: String, startDateIso: String?, totalWeeks: Int, setAsReminder: Boolean) {
+        viewModelScope.launch {
+            repository.createSemester(
+                name = name,
+                startDateIso = startDateIso,
+                totalWeeks = totalWeeks,
+                setAsViewing = true,
+                setAsCurrentForReminder = setAsReminder
+            )
+            selectedWeekOverride.value = null
+            if (setAsReminder) {
+                WidgetUpdateHelper.refreshAllWidgets(app)
+                ReminderScheduler.rescheduleAllAsync(app, triggerAutoCalendarSync = true)
+            }
+        }
     }
 
     fun addCourse(input: CourseFormInput, onDone: () -> Unit = {}) {
@@ -181,6 +244,12 @@ class WeekScheduleViewModel(application: Application) : AndroidViewModel(applica
             onDone()
         }
     }
+
+    private data class MultiSemesterMeta(
+        val allSemesters: List<SemesterEntity>,
+        val sessionCountBySemester: Map<Long, Int>,
+        val currentReminderSemester: SemesterEntity?
+    )
 
     private data class SemesterDataBundle(
         val semester: SemesterEntity,

@@ -71,7 +71,9 @@ data class JwxtCalendarInfo(
     val totalWeeks: Int,
     val periods: List<Pair<String, String>>,
     val sectionNumbers: List<Int> = periods.indices.map { it + 1 },
-    val warnings: List<String> = emptyList()
+    val warnings: List<String> = emptyList(),
+    val weekNumbers: List<Int> = emptyList(),
+    val weekStartDates: List<String> = emptyList()
 )
 
 data class JwxtQueryKbMetadata(
@@ -94,10 +96,18 @@ data class SyncConfirmationDecision(
     val startDateConflictWithUserCustom: Boolean = false,
     val timeSlotsConflictWithUserCustom: Boolean = false,
     val completenessStatus: CompletenessStatus = CompletenessStatus.COMPLETE,
+    val allowAutoDelete: Boolean = true,
     val allowDestructiveDelete: Boolean = true,
     val conflicts: List<SyncConflict> = emptyList(),
-    val diffSummary: ScheduleDiffResult? = null
-)
+    val diffSummary: ScheduleDiffResult? = null,
+    val isNewSemesterTarget: Boolean = false
+) {
+    val hasRemovedOverrideConflicts: Boolean
+        get() = conflicts.any { it.type == SyncConflictType.OFFICIAL_REMOVED_WITH_LOCAL_OVERRIDE }
+
+    val hasModifiedOverrideConflicts: Boolean
+        get() = conflicts.any { it.type == SyncConflictType.OFFICIAL_MODIFIED_WITH_LOCAL_OVERRIDE }
+}
 
 enum class PostAuthProbeAction {
     /** Retry same-origin getXlzc probe after [delayMs] while session/cookies settle. */
@@ -356,8 +366,36 @@ object JwxtSyncStateMachine {
             }
         }
 
+        // 1b. Validate calendar week continuity when multiple week records are supplied
+        if (cal.weekNumbers.size >= 2) {
+            val expectedNums = (1..cal.weekNumbers.size).toList()
+            if (cal.weekNumbers != expectedNums) {
+                warnings.add("校历周次编号不连续或存在重复，已保留本地开学日期与总周数")
+                validStartDate = null
+            }
+        }
+        if (cal.weekStartDates.size >= 2 && validStartDate != null) {
+            val parsedMondays = cal.weekStartDates.mapNotNull { DateTimeUtils.parseDate(it)?.let(DateTimeUtils::mondayOf) }
+            if (parsedMondays.size == cal.weekStartDates.size) {
+                var discontinuous = false
+                for (idx in 1 until parsedMondays.size) {
+                    val gap = ChronoUnit.DAYS.between(parsedMondays[idx - 1], parsedMondays[idx])
+                    if (gap != 7L) {
+                        discontinuous = true
+                        break
+                    }
+                }
+                if (discontinuous) {
+                    warnings.add("校历每周起始日期不连续，已保留本地开学日期")
+                    validStartDate = null
+                }
+            }
+        }
+
         // 2. Validate totalWeeks (must be 10..30 and never smaller than valid parsed course max week)
+        val hasContinuityIssue = warnings.any { it.contains("校历周次编号不连续") || it.contains("校历每周起始日期不连续") }
         val validTotalWeeks = when {
+            hasContinuityIssue -> null
             cal.totalWeeks !in MIN_VALID_SEMESTER_WEEKS..MAX_VALID_SEMESTER_WEEKS -> {
                 warnings.add("校历总周数异常（${cal.totalWeeks} 周），已保留本地总周数")
                 null
@@ -658,6 +696,24 @@ object JwxtSyncStateMachine {
     }
 
     /**
+     * Derives a fallback Monday start date directly from an official semester code (e.g. "2026-2027-2" -> Monday near 2027-02-24)
+     * without relying on the device's current calendar month.
+     */
+    fun defaultStartDateForSemesterCode(semesterCode: String?, fallbackDate: LocalDate = LocalDate.now()): String {
+        val key = normalizeSemesterKey(semesterCode)
+        val m = key?.let { Regex("""^(\d{4})-(\d{4})-([12])$""").matchEntire(it) }
+        val baseDate = if (m != null) {
+            val y1 = m.groupValues[1].toInt()
+            val y2 = m.groupValues[2].toInt()
+            val term = m.groupValues[3]
+            if (term == "1") LocalDate.of(y1, 9, 1) else LocalDate.of(y2, 2, 24)
+        } else {
+            fallbackDate
+        }
+        return DateTimeUtils.formatDate(DateTimeUtils.mondayOf(baseDate))
+    }
+
+    /**
      * Extracts `xnxq`, `xhid`, `xqdm` hidden form inputs and any official Excel export URLs
      * present in the authenticated `queryKbForXsd` HTML response.
      */
@@ -780,7 +836,9 @@ object JwxtSyncStateMachine {
             totalWeeks = totalWeeks,
             periods = parsedPeriods.map { it.start to it.end },
             sectionNumbers = parsedPeriods.map { it.jc },
-            warnings = warnings
+            warnings = warnings,
+            weekNumbers = sortedWeeks.mapNotNull { it.zc },
+            weekStartDates = sortedWeeks.map { it.minrq }
         )
     }
 
@@ -1146,6 +1204,7 @@ object JwxtSyncStateMachine {
             startDateConflictWithUserCustom = startDateConflictWithUserCustom,
             timeSlotsConflictWithUserCustom = timeSlotsConflictWithUserCustom,
             completenessStatus = completeness.status,
+            allowAutoDelete = completeness.allowAutoDelete,
             allowDestructiveDelete = completeness.allowDestructiveDelete,
             conflicts = diff.conflicts,
             diffSummary = diff

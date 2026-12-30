@@ -108,7 +108,7 @@ object ReminderScheduler {
 
         val now = LocalDateTime.now()
         val today = now.toLocalDate()
-        val semester = app.repository.ensureInitialized()
+        val semester = app.repository.getCurrentReminderSemesterSnapshot()
         val courses = app.repository.getCoursesSnapshot(semester.id)
         val sessions = app.repository.getSessionsSnapshot(semester.id)
         val overrides = app.repository.getOverridesSnapshot(semester.id)

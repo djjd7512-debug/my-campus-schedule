@@ -299,7 +299,8 @@ object SystemCalendarManager {
     suspend fun syncCoursesToSystemCalendar(
         context: Context,
         repository: ScheduleRepository,
-        preferredTargetCalendarId: Long
+        preferredTargetCalendarId: Long,
+        targetSemesterId: Long? = null
     ): CalendarSyncReport = withContext(Dispatchers.IO) {
         if (!hasReadPermission(context) || !hasWritePermission(context)) {
             return@withContext CalendarSyncReport(
@@ -328,7 +329,11 @@ object SystemCalendarManager {
             )
         }
 
-        val semester = repository.getActiveSemesterSnapshot()
+        val semester = if (targetSemesterId != null && targetSemesterId > 0L) {
+            repository.getSemesterByIdSnapshot(targetSemesterId) ?: repository.getCurrentReminderSemesterSnapshot()
+        } else {
+            repository.getCurrentReminderSemesterSnapshot()
+        }
         val courses = repository.getCoursesSnapshot(semester.id)
         val sessions = repository.getSessionsSnapshot(semester.id)
         val overrides = repository.getOverridesSnapshot(semester.id)

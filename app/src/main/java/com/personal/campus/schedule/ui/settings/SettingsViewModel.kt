@@ -40,6 +40,9 @@ data class RuntimeCapabilityStatus(
 
 data class SettingsUiState(
     val semester: SemesterEntity? = null,
+    val allSemesters: List<SemesterEntity> = emptyList(),
+    val sessionCountBySemester: Map<Long, Int> = emptyMap(),
+    val currentReminderSemesterId: Long = -1L,
     val timeSlots: List<TimeSlotEntity> = emptyList(),
     val userSettings: UserSettings = UserSettings(),
     val capabilities: RuntimeCapabilityStatus = RuntimeCapabilityStatus(),
@@ -66,15 +69,32 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         if (semester == null) flowOf(emptyList()) else repository.observeTimeSlots(semester.id)
     }
 
-    val uiState: StateFlow<SettingsUiState> = combine(
+    private val semesterBundleFlow = combine(
         repository.activeSemesterFlow,
+        repository.allSemestersFlow,
+        repository.sessionCountsBySemesterFlow,
+        repository.currentReminderSemesterFlow
+    ) { active, all, counts, reminder ->
+        SemesterOverviewBundle(
+            active = active,
+            all = all,
+            counts = counts.associate { it.semesterId to it.sessionCount },
+            reminderId = reminder?.id ?: active?.id ?: -1L
+        )
+    }
+
+    val uiState: StateFlow<SettingsUiState> = combine(
+        semesterBundleFlow,
         timeSlotsFlow,
         preferences.settingsFlow,
         capabilitiesFlow,
         app.updateManager.uiState
-    ) { semester, slots, settings, caps, updateState ->
+    ) { semBundle, slots, settings, caps, updateState ->
         SettingsUiState(
-            semester = semester,
+            semester = semBundle.active,
+            allSemesters = semBundle.all,
+            sessionCountBySemester = semBundle.counts,
+            currentReminderSemesterId = semBundle.reminderId,
             timeSlots = slots,
             userSettings = settings,
             capabilities = caps,
@@ -84,6 +104,13 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
         initialValue = SettingsUiState()
+    )
+
+    private data class SemesterOverviewBundle(
+        val active: SemesterEntity?,
+        val all: List<SemesterEntity>,
+        val counts: Map<Long, Int>,
+        val reminderId: Long
     )
 
     fun refreshCapabilitiesAndCalendars() {
@@ -109,21 +136,76 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             val normalizedNew = com.personal.campus.schedule.util.DateTimeUtils.parseDate(startDateIso)
                 ?.let { com.personal.campus.schedule.util.DateTimeUtils.formatDate(com.personal.campus.schedule.util.DateTimeUtils.mondayOf(it)) }
-            repository.updateSemesterConfig(semesterId, name, startDateIso, totalWeeks)
-            if (!normalizedNew.isNullOrBlank() && normalizedNew != currentSemester.startDate) {
-                preferences.setUserCustomizedStartDate(true)
-            }
+            val startDateChanged = !normalizedNew.isNullOrBlank() && normalizedNew != currentSemester.startDate
+            repository.updateSemesterConfig(
+                semesterId = semesterId,
+                name = name,
+                startDateIso = startDateIso,
+                totalWeeks = totalWeeks,
+                markStartDateCustomized = if (startDateChanged) true else null
+            )
             WidgetUpdateHelper.refreshAllWidgets(app)
             ReminderScheduler.rescheduleAllAsync(app, triggerAutoCalendarSync = true)
             onSaved()
         }
     }
 
+    fun switchViewingSemester(semesterId: Long) {
+        viewModelScope.launch {
+            repository.switchViewingSemester(semesterId)
+        }
+    }
+
+    fun setCurrentReminderSemester(semesterId: Long, onDone: (String) -> Unit = {}) {
+        viewModelScope.launch {
+            repository.setCurrentReminderSemester(semesterId)
+            val sem = repository.getSemesterByIdSnapshot(semesterId)
+            WidgetUpdateHelper.refreshAllWidgets(app)
+            ReminderScheduler.rescheduleAllAsync(app, triggerAutoCalendarSync = true)
+            onDone("已将「${sem?.name ?: "所选学期"}」设为当前提醒与今日日程学期")
+        }
+    }
+
+    fun createNewSemester(
+        name: String,
+        startDateIso: String,
+        totalWeeks: Int,
+        setAsReminder: Boolean,
+        onCreated: (String) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val created = repository.createSemester(
+                name = name,
+                startDateIso = startDateIso.takeIf { it.isNotBlank() },
+                totalWeeks = totalWeeks,
+                setAsViewing = true,
+                setAsCurrentForReminder = setAsReminder
+            )
+            if (setAsReminder) {
+                WidgetUpdateHelper.refreshAllWidgets(app)
+                ReminderScheduler.rescheduleAllAsync(app, triggerAutoCalendarSync = true)
+            }
+            onCreated("已新建独立学期「${created.name}」")
+        }
+    }
+
+    fun deleteSemester(semesterId: Long, onResult: (String) -> Unit = {}) {
+        viewModelScope.launch {
+            val deleted = repository.deleteSemester(semesterId)
+            if (deleted) {
+                WidgetUpdateHelper.refreshAllWidgets(app)
+                ReminderScheduler.rescheduleAllAsync(app)
+                onResult("已删除该学期及其课表数据（其他学期与系统日历事件不受影响）")
+            } else {
+                onResult("至少需保留 1 个学期，无法删除最后一个学期")
+            }
+        }
+    }
+
     fun saveTimeSlots(slots: List<TimeSlotEntity>, onSaved: () -> Unit = {}) {
         val semesterId = uiState.value.semester?.id ?: return
         viewModelScope.launch {
-            repository.updateTimeSlots(semesterId, slots)
-            preferences.setUserCustomizedTimeSlots(true)
+            repository.updateTimeSlots(semesterId, slots, markCustomized = true)
             WidgetUpdateHelper.refreshAllWidgets(app)
             ReminderScheduler.rescheduleAllAsync(app, triggerAutoCalendarSync = true)
             onSaved()
@@ -134,7 +216,6 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         val semesterId = uiState.value.semester?.id ?: return
         viewModelScope.launch {
             repository.resetTimeSlotsToDefault(semesterId)
-            preferences.setUserCustomizedTimeSlots(false)
             WidgetUpdateHelper.refreshAllWidgets(app)
             ReminderScheduler.rescheduleAllAsync(app, triggerAutoCalendarSync = true)
             onSaved()

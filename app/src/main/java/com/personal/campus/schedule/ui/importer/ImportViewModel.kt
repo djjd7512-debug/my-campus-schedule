@@ -10,6 +10,7 @@ import com.personal.campus.schedule.data.auth.NativeAuthStateMachine
 import com.personal.campus.schedule.data.importer.ConflictResolutionPolicy
 import com.personal.campus.schedule.data.importer.JwxtExcelDownloader
 import com.personal.campus.schedule.data.importer.JwxtSyncStateMachine
+import com.personal.campus.schedule.data.importer.RemovedCourseConflictPolicy
 import com.personal.campus.schedule.data.importer.ScheduleImporter
 import com.personal.campus.schedule.data.importer.SessionExpiredException
 import com.personal.campus.schedule.data.importer.SyncConfirmationDecision
@@ -36,6 +37,10 @@ data class ImportUiState(
     val confirmationDecision: SyncConfirmationDecision? = null,
     val importMode: ImportMode = ImportMode.MERGE_SKIP_DUPLICATES,
     val conflictPolicy: ConflictResolutionPolicy = ConflictResolutionPolicy.KEEP_LOCAL_OVERRIDES,
+    val removedConflictPolicy: RemovedCourseConflictPolicy = RemovedCourseConflictPolicy.UNDECIDED,
+    val targetSemesterId: Long? = null,
+    val isNewSemesterTarget: Boolean = false,
+    val setNewSemesterAsReminder: Boolean = true,
     val applyDetectedSemesterMeta: Boolean = true,
     val applyDetectedTimeSlots: Boolean = true,
     val userCustomizedStartDate: Boolean = false,
@@ -183,25 +188,12 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
             }
             try {
                 val fileName = resolveDisplayName(uri)
-                val semester = repository.ensureInitialized()
                 val rawPreview = withContext(Dispatchers.IO) {
                     app.contentResolver.openInputStream(uri)?.use { stream ->
                         ScheduleImporter.parseStream(stream, fileName)
                     } ?: throw IllegalStateException("无法打开所选文件流")
                 }
-                val annotated = repository.annotateDuplicates(semester.id, rawPreview)
-                _uiState.update {
-                    it.copy(
-                        isParsing = false,
-                        preview = annotated,
-                        confirmedStartDateIso = semester.startDate,
-                        errorMessage = if (annotated.candidates.isEmpty() && annotated.warnings.isNotEmpty()) {
-                            annotated.warnings.first()
-                        } else {
-                            null
-                        }
-                    )
-                }
+                finalizeOnlineParsedPreview(rawPreview, allowAutoCommit = false)
             } catch (t: Throwable) {
                 _uiState.update {
                     it.copy(
@@ -452,59 +444,114 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
         rawPreview: ImportPreviewResult,
         allowAutoCommit: Boolean
     ) {
-        val semester = repository.ensureInitialized()
+        val viewingSemester = repository.ensureInitialized()
         val settings = app.preferences.getSnapshot()
-        val annotated = repository.annotateDuplicates(semester.id, rawPreview)
-        val courses = repository.getCoursesSnapshot(semester.id)
-        val sessions = repository.getSessionsSnapshot(semester.id)
-        val overrides = repository.getOverridesSnapshot(semester.id)
-        val currentSlots = repository.getTimeSlotsSnapshot(semester.id)
+        if (!settings.migratedSemesterCustomFlagsV15) {
+            repository.migrateLegacyCustomizationFlagsIfNeeded(
+                legacyStartDate = settings.userCustomizedStartDate,
+                legacyTimeSlots = settings.userCustomizedTimeSlots
+            )
+            app.preferences.markMigratedSemesterCustomFlagsV15()
+        }
 
-        val effectiveCustomSlots = settings.userCustomizedTimeSlots ||
-            JwxtSyncStateMachine.hasCustomizedTimeSlotsComparedToDefault(currentSlots)
+        val detectedCode = JwxtSyncStateMachine.normalizeSemesterKey(rawPreview.detectedSemesterName)
+            ?.takeIf { Regex("""^\d{4}-\d{4}-[12]$""").matches(it) }
+        val matchedByCode = if (detectedCode != null) {
+            repository.findSemesterByOfficialCodeOrName(rawPreview.detectedSemesterName)
+        } else {
+            null
+        }
+        val isNewSemesterTarget = detectedCode != null && matchedByCode == null
+        val targetSemester = if (isNewSemesterTarget) null else (matchedByCode ?: viewingSemester)
 
-        val decision = JwxtSyncStateMachine.evaluateSyncConfirmation(
+        val annotated = if (targetSemester != null) {
+            repository.annotateDuplicates(targetSemester.id, rawPreview)
+        } else {
+            rawPreview.copy(duplicateCount = 0)
+        }
+
+        val courses = targetSemester?.let { repository.getCoursesSnapshot(it.id) }.orEmpty()
+        val sessions = targetSemester?.let { repository.getSessionsSnapshot(it.id) }.orEmpty()
+        val overrides = targetSemester?.let { repository.getOverridesSnapshot(it.id) }.orEmpty()
+        val currentSlots = targetSemester?.let { repository.getTimeSlotsSnapshot(it.id) }.orEmpty()
+
+        val perSemesterCustomStart = targetSemester?.userCustomizedStartDate ?: false
+        val perSemesterCustomSlots = targetSemester != null && (
+            targetSemester.userCustomizedTimeSlots ||
+                JwxtSyncStateMachine.hasCustomizedTimeSlotsComparedToDefault(currentSlots)
+            )
+
+        val rawDecision = JwxtSyncStateMachine.evaluateSyncConfirmation(
             preview = annotated,
             existingCourses = courses,
             existingSessions = sessions,
             existingOverrides = overrides,
-            currentSemesterName = semester.name,
-            currentStartDateIso = semester.startDate,
+            currentSemesterName = targetSemester?.name ?: viewingSemester.name,
+            currentStartDateIso = targetSemester?.startDate,
             currentTimeSlots = currentSlots,
-            userCustomizedStartDate = settings.userCustomizedStartDate,
-            userCustomizedTimeSlots = effectiveCustomSlots
+            userCustomizedStartDate = perSemesterCustomStart,
+            userCustomizedTimeSlots = perSemesterCustomSlots
         )
 
-        val resolvedStartDate = if (settings.userCustomizedStartDate) {
-            semester.startDate
-        } else {
-            annotated.detectedStartDateIso?.takeIf { it.isNotBlank() } ?: semester.startDate
-        }
-        val shouldApplySlotsByDefault = !effectiveCustomSlots && annotated.detectedTimeSlots.isNotEmpty()
-
-        if (allowAutoCommit && !decision.requiresConfirmation && annotated.candidates.isNotEmpty()) {
-            val autoMode = if (decision.allowDestructiveDelete && decision.userOverrideCount == 0) {
-                ImportMode.REPLACE_IMPORTED_KEEP_MANUAL
-            } else {
-                ImportMode.MERGE_SKIP_DUPLICATES
+        val decision = if (isNewSemesterTarget) {
+            val newSemReasons = ArrayList<String>()
+            newSemReasons.add(
+                "检测到新学期「${annotated.detectedSemesterName}」，将自动建立独立学期记录，不会覆盖或修改现有学期课表"
+            )
+            if (annotated.candidates.isEmpty()) {
+                newSemReasons.add("该新学期当前尚无已发布课程，确认后将建立空学期（原有学期数据保持完整）")
             }
+            for (r in rawDecision.reasons) {
+                if (!r.contains("首次同步") && !r.contains("学期变更") && !r.contains("未解析到有效课程")) {
+                    newSemReasons.add(r)
+                }
+            }
+            rawDecision.copy(
+                requiresConfirmation = true,
+                reasons = newSemReasons,
+                semesterChanged = true,
+                isNewSemesterTarget = true
+            )
+        } else {
+            rawDecision
+        }
+
+        val resolvedStartDate = when {
+            isNewSemesterTarget -> annotated.detectedStartDateIso?.takeIf { it.isNotBlank() }
+                ?: JwxtSyncStateMachine.defaultStartDateForSemesterCode(detectedCode)
+            perSemesterCustomStart -> targetSemester!!.startDate
+            else -> annotated.detectedStartDateIso?.takeIf { it.isNotBlank() } ?: targetSemester!!.startDate
+        }
+        val shouldApplySlotsByDefault = !perSemesterCustomSlots && annotated.detectedTimeSlots.isNotEmpty()
+
+        if (allowAutoCommit &&
+            !decision.requiresConfirmation &&
+            !isNewSemesterTarget &&
+            decision.allowAutoDelete &&
+            annotated.candidates.isNotEmpty() &&
+            targetSemester != null
+        ) {
             val summary = repository.commitImport(
-                semesterId = semester.id,
+                semesterId = targetSemester.id,
                 preview = annotated,
-                mode = autoMode,
+                mode = ImportMode.REPLACE_IMPORTED_KEEP_MANUAL,
                 applyDetectedSemesterMeta = true,
                 confirmedStartDateIso = resolvedStartDate,
                 applyDetectedTimeSlots = shouldApplySlotsByDefault,
                 detectedTimeSlots = annotated.detectedTimeSlots,
                 conflictPolicy = ConflictResolutionPolicy.KEEP_LOCAL_OVERRIDES,
-                allowDestructiveDelete = decision.allowDestructiveDelete
+                allowDestructiveDelete = false,
+                removedConflictPolicy = RemovedCourseConflictPolicy.UNDECIDED,
+                createNewSemesterIfDifferent = true,
+                switchViewingToTargetSemester = true,
+                setTargetAsCurrentReminder = false
             )
             JwxtExcelDownloader.cleanupTempDir(app.cacheDir)
             WidgetUpdateHelper.refreshAllWidgets(app)
             ReminderScheduler.rescheduleAllAsync(app, triggerAutoCalendarSync = true)
             val channelLabel = if (annotated.syncSourceTag == "L1_JSON_API") "JSON 接口同步" else "Excel 导出同步"
             val metaNote = buildString {
-                if (annotated.detectedStartDateIso != null && !settings.userCustomizedStartDate) {
+                if (annotated.detectedStartDateIso != null && !perSemesterCustomStart) {
                     append(" · 已同步开学日")
                 }
                 if (shouldApplySlotsByDefault) {
@@ -512,14 +559,13 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
             val msg = buildString {
-                append("$channelLabel 完成：")
+                append("$channelLabel 完成（${summary.targetSemesterName}）：")
                 append("新增 ${summary.insertedCount} 条")
                 if (summary.updatedCount > 0) append("，更新 ${summary.updatedCount} 条")
-                if (summary.removedCount > 0) append("，移除 ${summary.removedCount} 条")
                 append("，保持 ${summary.unchangedCount} 条不变")
                 append(metaNote)
             }
-            diagnosticLog.record("SYNC", "无冲突自动提交完成 (source=${annotated.syncSourceTag}, mode=$autoMode)：$msg")
+            diagnosticLog.record("SYNC", "无冲突自动提交完成 (source=${annotated.syncSourceTag}, sem=${summary.targetSemesterName})：$msg")
             _uiState.update {
                 it.copy(
                     isParsing = false,
@@ -530,24 +576,29 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
                 )
             }
         } else {
-            diagnosticLog.record("SYNC", "需要用户确认后再提交 (source=${annotated.syncSourceTag})：reasons=${decision.reasons.joinToString("; ")}")
+            diagnosticLog.record("SYNC", "需要用户确认后再提交 (source=${annotated.syncSourceTag}, newSem=$isNewSemesterTarget)：reasons=${decision.reasons.joinToString("; ")}")
             _uiState.update {
                 it.copy(
                     isParsing = false,
                     preview = annotated,
                     confirmationDecision = decision,
-                    importMode = if (!decision.allowDestructiveDelete) {
-                        ImportMode.MERGE_SKIP_DUPLICATES
-                    } else {
-                        it.importMode
+                    targetSemesterId = targetSemester?.id,
+                    isNewSemesterTarget = isNewSemesterTarget,
+                    setNewSemesterAsReminder = isNewSemesterTarget,
+                    importMode = when {
+                        isNewSemesterTarget -> ImportMode.REPLACE_IMPORTED_KEEP_MANUAL
+                        !decision.allowDestructiveDelete -> ImportMode.MERGE_SKIP_DUPLICATES
+                        decision.removedCount > 0 -> ImportMode.REPLACE_IMPORTED_KEEP_MANUAL
+                        else -> it.importMode
                     },
                     conflictPolicy = ConflictResolutionPolicy.KEEP_LOCAL_OVERRIDES,
+                    removedConflictPolicy = RemovedCourseConflictPolicy.UNDECIDED,
                     confirmedStartDateIso = resolvedStartDate,
                     applyDetectedTimeSlots = shouldApplySlotsByDefault,
-                    userCustomizedStartDate = settings.userCustomizedStartDate,
-                    userCustomizedTimeSlots = effectiveCustomSlots,
+                    userCustomizedStartDate = perSemesterCustomStart,
+                    userCustomizedTimeSlots = perSemesterCustomSlots,
                     startDateManuallyPickedInPreview = false,
-                    errorMessage = if (annotated.candidates.isEmpty() && annotated.warnings.isNotEmpty()) {
+                    errorMessage = if (annotated.candidates.isEmpty() && !isNewSemesterTarget && annotated.warnings.isNotEmpty()) {
                         annotated.warnings.first()
                     } else {
                         null
@@ -567,6 +618,14 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
 
     fun selectConflictPolicy(policy: ConflictResolutionPolicy) {
         _uiState.update { it.copy(conflictPolicy = policy) }
+    }
+
+    fun selectRemovedConflictPolicy(policy: RemovedCourseConflictPolicy) {
+        _uiState.update { it.copy(removedConflictPolicy = policy) }
+    }
+
+    fun setNewSemesterAsReminder(enabled: Boolean) {
+        _uiState.update { it.copy(setNewSemesterAsReminder = enabled) }
     }
 
     fun setApplyDetectedSemesterMeta(enabled: Boolean) {
@@ -607,18 +666,26 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun confirmImport(onSuccess: (summaryText: String) -> Unit = {}) {
-        val currentPreview = _uiState.value.preview ?: return
-        if (currentPreview.candidates.isEmpty()) return
+        val snapshotState = _uiState.value
+        val currentPreview = snapshotState.preview ?: return
+        if (currentPreview.candidates.isEmpty() && !snapshotState.isNewSemesterTarget) return
+        val needsRemovedDecision = snapshotState.importMode == ImportMode.REPLACE_IMPORTED_KEEP_MANUAL &&
+            snapshotState.confirmationDecision?.allowDestructiveDelete == true &&
+            snapshotState.confirmationDecision.hasRemovedOverrideConflicts &&
+            snapshotState.removedConflictPolicy == RemovedCourseConflictPolicy.UNDECIDED
+        if (needsRemovedDecision) {
+            _uiState.update { it.copy(errorMessage = "请先为「官方已取消但有本地调课」的课程选择保留或接受取消") }
+            return
+        }
         if (!commitInFlight.compareAndSet(false, true)) return
 
         viewModelScope.launch {
             _uiState.update { it.copy(isCommitting = true, errorMessage = null) }
             try {
-                val semester = repository.ensureInitialized()
-                val snapshotState = _uiState.value
+                val fallbackSemester = repository.ensureInitialized()
                 val shouldApplySlots = snapshotState.applyDetectedTimeSlots && currentPreview.detectedTimeSlots.isNotEmpty()
                 val summary = repository.commitImport(
-                    semesterId = semester.id,
+                    semesterId = snapshotState.targetSemesterId ?: fallbackSemester.id,
                     preview = currentPreview,
                     mode = snapshotState.importMode,
                     applyDetectedSemesterMeta = snapshotState.applyDetectedSemesterMeta,
@@ -626,26 +693,36 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
                     applyDetectedTimeSlots = shouldApplySlots,
                     detectedTimeSlots = currentPreview.detectedTimeSlots,
                     conflictPolicy = snapshotState.conflictPolicy,
-                    allowDestructiveDelete = snapshotState.confirmationDecision?.allowDestructiveDelete ?: true
+                    allowDestructiveDelete = snapshotState.confirmationDecision?.allowDestructiveDelete ?: true,
+                    removedConflictPolicy = snapshotState.removedConflictPolicy,
+                    createNewSemesterIfDifferent = true,
+                    switchViewingToTargetSemester = true,
+                    setTargetAsCurrentReminder = snapshotState.isNewSemesterTarget && snapshotState.setNewSemesterAsReminder
                 )
+                val targetSemId = summary.targetSemesterId.takeIf { it > 0L } ?: fallbackSemester.id
                 if (snapshotState.startDateManuallyPickedInPreview) {
-                    app.preferences.setUserCustomizedStartDate(true)
+                    repository.setSemesterCustomizationFlags(targetSemId, userCustomizedStartDate = true)
                 } else if (currentPreview.detectedStartDateIso != null &&
                     snapshotState.confirmedStartDateIso == currentPreview.detectedStartDateIso
                 ) {
-                    app.preferences.setUserCustomizedStartDate(false)
+                    repository.setSemesterCustomizationFlags(targetSemId, userCustomizedStartDate = false)
                 }
                 if (shouldApplySlots) {
-                    app.preferences.setUserCustomizedTimeSlots(false)
+                    repository.setSemesterCustomizationFlags(targetSemId, userCustomizedTimeSlots = false)
                 }
                 JwxtExcelDownloader.cleanupTempDir(app.cacheDir)
                 WidgetUpdateHelper.refreshAllWidgets(app)
                 ReminderScheduler.rescheduleAllAsync(app, triggerAutoCalendarSync = true)
                 val msg = buildString {
-                    append("导入成功：新增 ${summary.insertedCount} 条")
+                    if (summary.createdNewSemester) {
+                        append("已新建独立学期「${summary.targetSemesterName}」：")
+                    } else {
+                        append("导入成功（${summary.targetSemesterName}）：")
+                    }
+                    append("新增 ${summary.insertedCount} 条")
                     if (summary.updatedCount > 0) append("，更新 ${summary.updatedCount} 条")
                     if (summary.removedCount > 0) append("，移除 ${summary.removedCount} 条")
-                    append("，不变 ${summary.unchangedCount} 条")
+                    if (summary.unchangedCount > 0) append("，不变 ${summary.unchangedCount} 条")
                     if (summary.preservedOverrideCount > 0) append("（已保护 ${summary.preservedOverrideCount} 条调课记录）")
                     if (shouldApplySlots) append("，已同步 ${currentPreview.detectedTimeSlots.size} 节作息")
                 }
@@ -654,7 +731,9 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
                         isCommitting = false,
                         commitSummary = summary,
                         preview = null,
-                        confirmationDecision = null
+                        confirmationDecision = null,
+                        isNewSemesterTarget = false,
+                        targetSemesterId = null
                     )
                 }
                 onSuccess(msg)
