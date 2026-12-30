@@ -185,4 +185,40 @@ V1.3.0 将既有「官方 WebView 身份认证」与「课表数据获取」解�
 
 ### 12.3 静态分析假设与真机边界声明
 
-- 本次所有接口路径与字段结构来源于对第三方 APK 静态分析报告的交叉核查（其中 `/admin/xsd/pkgl/xskb/queryKbForXsd` 已由本项目早期真机脱敏日志交叉印证），其余 JSON 响应细节当前均基于显式模拟数据与模拟器 WebView 拦截完成验证，**未对学校服务器发起任何未经授权的探测或请求**；线上真实响应行为须待获准后通过本人正常登录账号实测确认。
+- 本次所有接口路径与字段结构来源于对第三方 APK 静态分析报告的交叉核查（其中 `/admin/xsd/pkgl/xskb/queryKbForXsd` 已由本项目早期真机脱敏日志交叉印证），V1.3.0 的 L1 JSON 课程与校历/作息同步已由本人真实 Android 手机账号验收通过（35 条排课、`2026-09-07`、20 周、10 节作息、复用会话 <1s）。
+
+---
+
+## 13. V1.4.0 原生身份认证与登录体验优化架构
+
+### 13.1 混合式原生认证架构（方案 A：Liquid Glass UI + 官方 WebView 静默会话引擎）
+
+V1.4.0 在**零重写 V1.3.0 数据同步层**、**零修改 Room v2 数据库表结构**的前提下，将用户面向的身份认证交互升级为原生 Liquid Glass 表单，同时保持认证底层由官方 Android Chromium WebView 承载：
+
+1. **核心模块职责**：
+   - `data/auth/NativeAuthContract.kt`：定义双展示态 `AuthPresentationMode`（`NATIVE_GLASS` / `OFFICIAL_WEBVIEW`）、9 阶段 `NativeAuthStage` 及结构化结果密封类（`SendCodeOutcome`、`CasPageInspectionOutcome`、`BridgeGuardResult`）。
+   - `data/auth/NativeAuthStateMachine.kt`：纯 Kotlin 规则与安全引擎（零 Android 运行时依赖）：
+     - 12 位学号 / 11 位手机号及 6 位验证码校验、展示打码；
+     - 严格 `https://auth.ccsut.cn` 同源校验与允许路径白名单（仅 `/backstage/auth/verificationCode/sendCode` 与 `/backstage/cas/login`）；
+     - `validateNativeAuthBridgeCall()` 与 `validateJwxtSyncBridgeCall()` 对全部 JS Bridge 回调强制校验 **4 项不变量**：可信页面来源、展示模式、允许阶段集合与单调递增请求 ID；
+     - `computeNextCooldownUntilEpochMs()` 保证短信冷却截止时间严格单调不减，结合 DataStore（`sms_cooldown_until_epoch_ms`）确保页面重建、旋转或进程重启均无法重置冷却或绕过服务端频控；
+     - `classifySendCodeResponse()` 与 `classifyCasPageOrPostResult()` 精准识别成功、频控（HTTP 429 / 服务端秒数与分钟数文案）、验证码错误/过期、深信服 `75500006` 在线冲突、滑块/图形验证码/强制改密挑战及 403/404 原生不可用回退。
+   - `data/auth/NativeAuthScripts.kt`：仅在 `https://auth.ccsut.cn` 执行的同源脚本：
+     - `buildInspectAuthPageScript`：检测可见滑块/图形验证码容器与可见告警文本、提取 `flowExecutionKey`（绝不读取 `<input>` 用户输入与 Cookie）；
+     - `buildSendSmsCodeScript`：携带 `AbortController` 12s 超时发起同源 `POST /backstage/auth/verificationCode/sendCode`；
+     - `buildSubmitSmsLoginFormScript`：以**标准顶层 `<form method="POST">` 浏览器导航**提交 CAS 表单（保留原始 `?service=` 查询参数），使 Chromium 原生跟随跨域名 `302` 经 `zts.ccsut.cn` 官方网关脚本直达 `tls.ccsut.cn`——**零 CORS 拦截，且完全不伪造非公开 `reportEnv`/`deviceId` 网关协议**。
+   - `ui/auth/NativeAuthPanel.kt` & `ui/importer/JwxtSyncScreen.kt`：
+     - 同一 `AndroidView(WebView)` 在 `NATIVE_GLASS` 态下设为 `View.INVISIBLE` 保持真实布局尺寸（避免窃取键盘焦点），在遇到滑块/安全挑战、接口不可用、SSL 拦截、手动辅助或用户主动点击「网页登录」时**原地切回 `View.VISIBLE`**，不重建会话、不丢失上下文；
+     - 认证通过离开 `auth.ccsut.cn` 后，若网关停留在 `zts.ccsut.cn` 门户（含 `/portal`、`/app_center`、`/home`、`/`）或融合门户 `ehall.ccsut.cn`，在受控预算内优先自动跳转至 `https://tls.ccsut.cn/admin/caslogin` 完成教务会话绑定并直接触发 V1.3.0 L1 JSON 同步，消除手动点击「教务系统」；
+     - 拦截主框架断网错误（`onReceivedError` 屏蔽后续失败页的 `onPageFinished`），离线时准确提示网络异常与「重新连接学校认证服务」入口，绝不误报认证通过。
+
+### 13.2 凭据零留存与会话边界设计
+
+- **绝不保存明文密码与短信验证码**：短信验证码仅驻留于瞬时 Compose UI 状态，在提交、失败、切页或销毁时立即置空；
+- **可选「记住账号」**：`AppPreferences` 新增 `remember_auth_account`（默认 `false`）与 `saved_auth_account`（仅学号/手机号）；取消勾选时立即从 DataStore 移除；
+- **严格区分本地会话清除与学校服务端注销**：UI 明确文案为「清除本地登录会话」，仅清除本机 `CookieManager` Cookie，绝不删除本地 Room 课表与设置，并明确告知如需退出学校服务端登录须在官方网页手动注销；
+- **扩展脱敏日志（`SyncDiagnosticLog`）**：新增对 `phone_msg###\S+`、`execution`、`flowExecutionKey`、`smsCode`、`verifyCode`、`validateCode`、`captcha`、`deviceId` 及 JSON 引号字段的自动 `[REDACTED]` 处理。
+
+### 13.3 尚未实测确认的认证接口声明
+
+- `POST https://auth.ccsut.cn/backstage/auth/verificationCode/sendCode` 与 `POST https://auth.ccsut.cn/backstage/cas/login`（`password=phone_msg###...`）的协议格式来自对既有 APK 的静态分析；开发阶段仅使用本地模拟数据与模拟器 WebView 拦截完成自动化验证，**未对学校服务器发起任何未授权请求**，真实可用性、风控/滑块触发条件以本人账号真机验收为准。

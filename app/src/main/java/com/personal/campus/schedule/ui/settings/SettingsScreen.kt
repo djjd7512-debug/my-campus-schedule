@@ -7,6 +7,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import android.webkit.CookieManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -34,6 +35,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Alarm
 import androidx.compose.material.icons.rounded.CalendarMonth
+import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.EventAvailable
 import androidx.compose.material.icons.rounded.FileUpload
@@ -253,13 +255,13 @@ fun SettingsScreen(
             // 2. Schedule Data Import
             SettingsGlassGroup(title = "课表数据") {
                 Text(
-                    text = "支持教务系统全自动同步导出 Excel 并解析，或离线导入本地 .xlsx / .xls 文件。日常完全离线运行，不保存账号密码。",
+                    text = "支持原生统一身份认证与 L1 接口极速同步（含官方开学日与作息），并保留官方网页登录与本地 .xlsx / .xls 导入兜底。绝不保存密码和验证码。",
                     style = MaterialTheme.typography.bodySmall,
                     color = glassColors.textSecondary
                 )
                 Spacer(modifier = Modifier.height(12.dp))
                 LiquidGlassButton(
-                    text = "从教务系统在线导入",
+                    text = "同步教务课表",
                     icon = Icons.Rounded.Language,
                     primary = true,
                     height = 44.dp,
@@ -273,6 +275,21 @@ fun SettingsScreen(
                     primary = false,
                     height = 44.dp,
                     onClick = onOpenImport,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                LiquidGlassButton(
+                    text = "清除本地教务登录会话",
+                    icon = Icons.Rounded.DeleteSweep,
+                    primary = false,
+                    height = 40.dp,
+                    onClick = {
+                        val cm = CookieManager.getInstance()
+                        cm.removeAllCookies {
+                            cm.flush()
+                        }
+                        feedbackBanner = "已清除本机教务登录会话（本地课表不受影响）。如需从学校服务端退出，请前往官方网页手动注销。"
+                    },
                     modifier = Modifier.fillMaxWidth()
                 )
             }

@@ -57,7 +57,12 @@ data class UserSettings(
     val lastNotifiedUpdateTag: String = "",
     // V1.3.0 User manual calibration protection (prevents silent overwrite during auto-sync)
     val userCustomizedStartDate: Boolean = false,
-    val userCustomizedTimeSlots: Boolean = false
+    val userCustomizedTimeSlots: Boolean = false,
+    // V1.4.0 Native SMS auth optional account remember (default OFF; NEVER stores password or SMS code)
+    // and persistent SMS cooldown timestamp (survives screen recreation / process restart)
+    val rememberAuthAccount: Boolean = false,
+    val savedAuthAccount: String = "",
+    val smsCooldownUntilEpochMs: Long = 0L
 ) {
     fun formatMinuteOfDay(minutes: Int): String {
         val clamped = minutes.coerceIn(0, 23 * 60 + 59)
@@ -110,6 +115,10 @@ class AppPreferences(private val context: Context) {
 
         val USER_CUSTOMIZED_START_DATE = booleanPreferencesKey("user_customized_start_date")
         val USER_CUSTOMIZED_TIME_SLOTS = booleanPreferencesKey("user_customized_time_slots")
+
+        val REMEMBER_AUTH_ACCOUNT = booleanPreferencesKey("remember_auth_account")
+        val SAVED_AUTH_ACCOUNT = stringPreferencesKey("saved_auth_account")
+        val SMS_COOLDOWN_UNTIL_EPOCH_MS = longPreferencesKey("sms_cooldown_until_epoch_ms")
     }
 
     val settingsFlow: Flow<UserSettings> = context.scheduleDataStore.data.map { prefs ->
@@ -155,7 +164,14 @@ class AppPreferences(private val context: Context) {
             lastUpdateCheckEpochMs = prefs[Keys.LAST_UPDATE_CHECK_EPOCH_MS] ?: 0L,
             lastNotifiedUpdateTag = prefs[Keys.LAST_NOTIFIED_UPDATE_TAG].orEmpty(),
             userCustomizedStartDate = prefs[Keys.USER_CUSTOMIZED_START_DATE] ?: false,
-            userCustomizedTimeSlots = prefs[Keys.USER_CUSTOMIZED_TIME_SLOTS] ?: false
+            userCustomizedTimeSlots = prefs[Keys.USER_CUSTOMIZED_TIME_SLOTS] ?: false,
+            rememberAuthAccount = prefs[Keys.REMEMBER_AUTH_ACCOUNT] ?: false,
+            savedAuthAccount = if (prefs[Keys.REMEMBER_AUTH_ACCOUNT] == true) {
+                prefs[Keys.SAVED_AUTH_ACCOUNT].orEmpty()
+            } else {
+                ""
+            },
+            smsCooldownUntilEpochMs = prefs[Keys.SMS_COOLDOWN_UNTIL_EPOCH_MS] ?: 0L
         )
     }
 
@@ -296,5 +312,44 @@ class AppPreferences(private val context: Context) {
 
     suspend fun setUserCustomizedTimeSlots(customized: Boolean) {
         context.scheduleDataStore.edit { it[Keys.USER_CUSTOMIZED_TIME_SLOTS] = customized }
+    }
+
+    /**
+     * Opt-in account remember (student ID or mobile ONLY; default OFF).
+     * Disabling immediately wipes any stored account identifier.
+     * Passwords and SMS verification codes are NEVER persisted anywhere.
+     */
+    suspend fun setRememberAuthAccount(remember: Boolean, accountToSave: String = "") {
+        context.scheduleDataStore.edit { prefs ->
+            prefs[Keys.REMEMBER_AUTH_ACCOUNT] = remember
+            if (remember) {
+                val cleaned = accountToSave.trim()
+                if (cleaned.isNotEmpty()) {
+                    prefs[Keys.SAVED_AUTH_ACCOUNT] = cleaned
+                }
+            } else {
+                prefs.remove(Keys.SAVED_AUTH_ACCOUNT)
+            }
+        }
+    }
+
+    suspend fun clearSavedAuthAccount() {
+        context.scheduleDataStore.edit { prefs ->
+            prefs[Keys.REMEMBER_AUTH_ACCOUNT] = false
+            prefs.remove(Keys.SAVED_AUTH_ACCOUNT)
+        }
+    }
+
+    /**
+     * Persists the SMS send cooldown deadline so screen recreation or app restart
+     * can NEVER reset or bypass SMS sending rate limits.
+     */
+    suspend fun updateSmsCooldownUntil(cooldownUntilEpochMs: Long) {
+        context.scheduleDataStore.edit { prefs ->
+            val current = prefs[Keys.SMS_COOLDOWN_UNTIL_EPOCH_MS] ?: 0L
+            if (cooldownUntilEpochMs > current) {
+                prefs[Keys.SMS_COOLDOWN_UNTIL_EPOCH_MS] = cooldownUntilEpochMs
+            }
+        }
     }
 }

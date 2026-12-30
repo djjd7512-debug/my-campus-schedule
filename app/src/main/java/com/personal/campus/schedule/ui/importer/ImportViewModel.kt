@@ -6,6 +6,7 @@ import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.personal.campus.schedule.ScheduleApplication
+import com.personal.campus.schedule.data.auth.NativeAuthStateMachine
 import com.personal.campus.schedule.data.importer.JwxtExcelDownloader
 import com.personal.campus.schedule.data.importer.JwxtSyncStateMachine
 import com.personal.campus.schedule.data.importer.ScheduleImporter
@@ -42,7 +43,11 @@ data class ImportUiState(
     val errorMessage: String? = null,
     val requiresRelogin: Boolean = false,
     val commitSummary: ImportCommitSummary? = null,
-    val autoSyncCompletedMessage: String? = null
+    val autoSyncCompletedMessage: String? = null,
+    // V1.4.0 Native SMS auth opt-in account remember (default OFF) & persistent SMS cooldown
+    val rememberAuthAccount: Boolean = false,
+    val savedAuthAccount: String = "",
+    val smsCooldownUntilEpochMs: Long = 0L
 )
 
 class ImportViewModel(application: Application) : AndroidViewModel(application) {
@@ -70,6 +75,17 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
         }
+        viewModelScope.launch {
+            app.preferences.settingsFlow.collect { settings ->
+                _uiState.update { state ->
+                    state.copy(
+                        rememberAuthAccount = settings.rememberAuthAccount,
+                        savedAuthAccount = if (settings.rememberAuthAccount) settings.savedAuthAccount else "",
+                        smsCooldownUntilEpochMs = maxOf(state.smsCooldownUntilEpochMs, settings.smsCooldownUntilEpochMs)
+                    )
+                }
+            }
+        }
     }
 
     override fun onCleared() {
@@ -81,7 +97,7 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
         onlineImportInFlight.set(false)
         l2EnrichedCalendar = null
         diagnosticLog.clear()
-        diagnosticLog.record("SYNC", "开始新的教务在线同步诊断会话 (V1.3 L1-JSON优先)")
+        diagnosticLog.record("SYNC", "开始新的教务认证与在线同步诊断会话 (V1.4 原生认证 + L1-JSON)")
         _uiState.update {
             it.copy(
                 errorMessage = null,
@@ -90,6 +106,49 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
                 confirmationDecision = null,
                 startDateManuallyPickedInPreview = false
             )
+        }
+    }
+
+    /**
+     * Toggles opt-in remembering of student ID / mobile number ONLY (default OFF).
+     * Disabling immediately wipes any stored account from DataStore.
+     */
+    fun setRememberAuthAccount(remember: Boolean, currentAccount: String = "") {
+        val cleaned = if (remember) currentAccount.filter { it.isDigit() }.take(12) else ""
+        _uiState.update {
+            it.copy(
+                rememberAuthAccount = remember,
+                savedAuthAccount = if (remember && cleaned.isNotEmpty()) cleaned else if (remember) it.savedAuthAccount else ""
+            )
+        }
+        viewModelScope.launch {
+            app.preferences.setRememberAuthAccount(remember, cleaned)
+        }
+    }
+
+    fun persistAccountIfRemembered(normalizedAccount: String) {
+        if (!_uiState.value.rememberAuthAccount) return
+        val cleaned = normalizedAccount.filter { it.isDigit() }.take(12)
+        if (cleaned.isEmpty()) return
+        _uiState.update { it.copy(savedAuthAccount = cleaned) }
+        viewModelScope.launch {
+            app.preferences.setRememberAuthAccount(true, cleaned)
+        }
+    }
+
+    /**
+     * Persists SMS cooldown deadline monotonically to DataStore so screen rebuilds or app
+     * restarts can NEVER reset an active cooldown or bypass server rate limits.
+     */
+    fun recordSmsCooldown(seconds: Int) {
+        val nextUntil = NativeAuthStateMachine.computeNextCooldownUntilEpochMs(
+            existingCooldownUntilMs = _uiState.value.smsCooldownUntilEpochMs,
+            nowEpochMs = System.currentTimeMillis(),
+            requestedSeconds = seconds
+        )
+        _uiState.update { it.copy(smsCooldownUntilEpochMs = nextUntil) }
+        viewModelScope.launch {
+            app.preferences.updateSmsCooldownUntil(nextUntil)
         }
     }
 

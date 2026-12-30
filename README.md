@@ -1,4 +1,4 @@
-# 我的课表（MyCampusSchedule V1.3.0 · 同源 JSON 优先同步与校历作息自动校准）
+# 我的课表（MyCampusSchedule V1.4.0 · 原生身份认证与 L1 极速同步）
 
 一款面向**长沙工业学院**学生的原生离线优先 Android 课表与校园生活助手应用，采用 **Kotlin + Jetpack Compose + 自研 Liquid Glass 设计系统 + Room + DataStore + CalendarContract + WorkManager** 独立构建。
 
@@ -14,9 +14,18 @@
 
 感谢原项目作者的开发工作，为本项目提供了宝贵的思路与参考。
 
-## 核心特性（V1.3.0）
+## 核心特性（V1.4.0）
 
-- **认证层与数据同步层解耦 + 三级容错在线同步架构（V1.3.0 新增）**：
+- **原生液态玻璃统一身份认证与登录体验优化（V1.4.0 新增）**：
+  - **原创 Liquid Glass 原生短信登录界面（完整深/浅色适配）**：展示学校身份认证说明、12 位学号/11 位手机号与 6 位短信验证码输入、持久化 60 秒获取验证码倒计时、「记住账号（仅学号/手机号，默认关闭，绝不保存密码和验证码）」复选框、「登录并同步课表」主操作及清晰的异常/频控状态提示；
+  - **合规混合会话引擎（零网关协议伪造）**：后台由官方 Chromium WebView 静默承载标准 CAS/aTrust 跳转，在 `https://auth.ccsut.cn` 同源触发短信发码与标准顶层表单提交，**不模拟或伪造深信服 `reportEnv`/`deviceId` 非公开网关协议**；
+  - **安全验证原地无缝衔接与备用回退**：遇到滑块（`TAC`）、图形验证码、强制改密或原生发码受限（HTTP 403/404）时，**绝不绕过安全验证**，立即原地平滑显露已加载好的官方 WebView 完成认证；永久保留「官方网页登录」与「本地 Excel 导入」备用入口；
+  - **严格安全防护与会话区分**：Kotlin 侧对全部 JS Bridge 回调强制校验可信页面来源（`https://auth.ccsut.cn` / `https://tls.ccsut.cn`）、认证展示态、阶段与单调请求 ID；短信发送冷却截止时间持久化于 DataStore，页面重建或重启绝不重置且严格遵守服务端频控；明确区分「清除本地登录会话」（仅清本机 Cookie，不影响本地课表）与学校服务端注销；
+  - **认证后自动衔接 V1.3.0 L1 极速同步**：认证通过后在 `zts.ccsut.cn` 网关与 `ehall.ccsut.cn` 融合门户自动衔接 `/admin/caslogin` 并完成 `getXlzc` 核验，消除手动点击「教务系统」的操作，无缝直达 V1.3.0 已真机验证的 L1 JSON 同步通道；
+  - *注：V1.4.0 原生短信认证接口（`sendCode` / `cas/login` 表单提交）目前已完成全量本地模拟单元测试与 Android 15 模拟器 WebView 回归测试，尚未向真实学校服务器发起未授权请求，真实线上表现待本人账号真机验收；若学校不允许该接入方式，可直接使用内置官方网页登录。*
+
+- **认证层与数据同步层解耦 + 三级容错在线同步架构（V1.3.0 已真机验证）**：
+  - V1.3.0 L1 JSON 接口同步已通过本人真实 Android 手机账号实测：直连成功获取 35 条课程、自动识别 `2026-2027学年第1学期`、官方开学日 `2026-09-07`、总周数 20 周及 10 节官方作息，保留有效会话时同步耗时不到 1 秒；
   - **官方 WebView 身份认证不变**：继续在内置 WebView 中完成学校统一身份认证（密码 / 短信验证码 / 滑块验证 / aTrust 网关）与 `getXlzc` 同源会话核验，完整保留 V1.2.1 P0 首次登录阶梯重试、看门狗与重定向防护，绝不绕过任何认证或安全机制；
   - **L1（优先通道）同源结构化 JSON API 同步**：会话核验通过后，在严格校验页面来源为 `https://tls.ccsut.cn` 且请求目标仅限白名单相对路径的前提下，直连 `/admin/xsd/pkgl/xskb/queryKbForXsd`（404 兼容回退 `/admin/pkgl/xskb/queryKbForXsd`），并发请求 `/admin/api/getZclistByXnxq` 与 `/admin/xsd/pkgl/xskb/sdpkkbList`，减少冗余页面跳转、报表渲染与弹窗操作；
   - **L2（自动降级）官方网页 Excel 自动导出**：智能区分 HTTP 403 网关拦截（`GATEWAY_REJECTED`）、接口权限受限（`PERMISSION_DENIED`）、接口 404/5xx、超时与真实会话失效（`AUTH_EXPIRED`）——非会话过期异常自动保留登录态无缝降级至已验证的润乾报表 Excel 自动导出通道并伴随补全校历信息；真实会话过期则立即停止重试并提示重新认证；
@@ -25,7 +34,7 @@
   - 自动从校历接口提取当前学年学期、第一教学周周一开学日期、学期总周数及每节课上下课时间表（`jcsjszList`），在 Room 单事务中原子写入 `SemesterEntity` 与 `TimeSlotEntity`（保持 Room v2 零表结构迁移）；
   - 实施严格的数据一致性校验（日期合法性、学年学期窗口校验、10–30 周范围、≥4 节且节次 `1..N` 严格连续、单节 20–180 分钟且无时间重叠），异常数据一律拒绝，绝不覆盖本地有效数据；
   - 结合 DataStore 标记与默认作息比对保护用户主动校准的开学日期与自定义作息时间，导入预览页支持一键「采用官方开学日」及独立勾选「同步更新作息时间表」。
-  - *注：V1.3.0 的 L1 JSON 接口字段与异常分支当前已通过完整模拟数据单元测试与 Android 15 模拟器真内核 WebView 回归测试；真实学校教务接口的线上响应需在获准后使用本人账号真机验证，未经授权的真实接口行为不视为已验证。*
+  - *注：V1.3.0 的 L1 JSON 接口同步、开学日期与 10 节作息自动校准已通过本人真实 Android 手机账号验证通过。*
 
 - **类微信系统顶部横幅通知（V1.2.1）**：
   - 覆盖课前提醒、明日上课、无课日、放假提醒、节日与节气祝福、个人日程、人文关怀及新版本发现通知；
@@ -84,7 +93,8 @@ app/
         entity/       # Room v2 实体：Semester / Course / CourseSession / TimeSlot / CourseOverride / CalendarEventMapping
         dao/          # ScheduleDao
         database/     # ScheduleDatabase（含 MIGRATION_1_2 非破坏性迁移）
-      calendar/       # SystemCalendarManager & CourseCalendarSyncPlanner（CalendarContract 读写与映射去重）
+      auth/         # V1.4.0 原生统一身份认证契约、状态机、同源脚本与严格 JS Bridge 安全守卫
+      calendar/     # SystemCalendarManager & CourseCalendarSyncPlanner（CalendarContract 读写与映射去重）
       importer/       # .xlsx / .xls 读取器、长沙工业学院课表解析器、L1 同源 JSON 脚本与三级容错同步状态机
       preferences/    # DataStore 设置存储（主题、日历联动、智能提醒、横幅控制与在线更新配置）
       repository/     # ScheduleRepository（事务写盘、非破坏性编辑、导入去重提交、日历映射维护）
@@ -99,7 +109,8 @@ app/
       schedule/       # 周课表页与课程详情/周选择器
       today/          # 今日统一日程页（课程 + 个人日程 + 冲突检测 + 农历/节日/节气问候）
       editor/         # 课程新增/编辑表单
-      importer/       # SAF 文件选择、导入预览页与教务在线同步 WebView
+      auth/         # V1.4.0 Liquid Glass 原生短信登录与同步状态面板（NativeAuthPanel）
+      importer/     # SAF 文件选择、导入预览页与教务在线同步 WebView 统一宿主
       settings/       # 学期/作息/系统日历/智能提醒/在线更新/液态玻璃设置页
       update/         # Liquid Glass 在线更新弹窗（版本对比、日志、进度、校验与确认安装）
       components/     # 统一 Liquid Glass 玻璃容器、胶囊按钮、弹性拖动导航栏与弹窗

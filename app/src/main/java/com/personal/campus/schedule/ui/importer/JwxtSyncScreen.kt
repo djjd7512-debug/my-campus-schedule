@@ -13,6 +13,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.Message
+import android.view.View
 import android.view.ViewGroup
 import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
@@ -28,7 +29,9 @@ import android.webkit.WebViewClient
 import com.personal.campus.schedule.BuildConfig
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -99,6 +102,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.personal.campus.schedule.data.auth.AccountValidationResult
+import com.personal.campus.schedule.data.auth.AuthPresentationMode
+import com.personal.campus.schedule.data.auth.CasPageInspectionOutcome
+import com.personal.campus.schedule.data.auth.NativeAuthScripts
+import com.personal.campus.schedule.data.auth.NativeAuthStage
+import com.personal.campus.schedule.data.auth.NativeAuthStateMachine
+import com.personal.campus.schedule.data.auth.SendCodeOutcome
+import com.personal.campus.schedule.data.auth.SmsCodeValidationResult
 import com.personal.campus.schedule.data.importer.JwxtApiSyncScripts
 import com.personal.campus.schedule.data.importer.JwxtAutoSyncScripts
 import com.personal.campus.schedule.data.importer.JwxtExcelDownloader
@@ -108,6 +119,7 @@ import com.personal.campus.schedule.data.importer.JwxtSyncStateMachine
 import com.personal.campus.schedule.data.importer.L1FailureAction
 import com.personal.campus.schedule.data.importer.PostAuthProbeAction
 import com.personal.campus.schedule.data.importer.SyncStage
+import com.personal.campus.schedule.ui.auth.NativeAuthPanel
 import com.personal.campus.schedule.ui.components.GlassSurfaceStyle
 import com.personal.campus.schedule.ui.components.LiquidGlassBackdrop
 import com.personal.campus.schedule.ui.components.LiquidGlassButton
@@ -136,15 +148,15 @@ internal fun buildStandardMobileUserAgent(defaultUa: String): String {
 }
 
 /**
- * Strictly scoped bridge invoked ONLY on authenticated `https://tls.ccsut.cn` origin
- * for:
- * 1) Verifying session validity via same-origin `getXlzc` (never reading credentials)
- * 2) L1 primary structured JSON API sync (`queryKbForXsd` -> `getZclistByXnxq` + `sdpkkbList`)
- * 3) L2 event-driven DOM/iframe navigation (`我的课表`), readiness waiting, Print->Excel export & calendar enrichment
- * 4) Receiving same-origin downloaded Excel bytes
+ * Strictly scoped bridge with Kotlin-side origin, stage, and monotonic request-ID guards:
+ * - Auth callbacks accepted ONLY on verified `https://auth.ccsut.cn` in `NATIVE_GLASS` mode
+ * - JWXT sync callbacks accepted ONLY on verified `https://tls.ccsut.cn`
  */
 private class JwxtSyncBridge(
     private val mainHandler: Handler,
+    private val onAuthPageInspected: (requestId: Int, hasVisibleChallenge: Boolean, executionKey: String, bodySnippet: String, wasAfterSubmit: Boolean) -> Unit,
+    private val onSendSmsResult: (requestId: Int, httpStatus: Int, retryAfterSec: Int, snippet: String, kind: String) -> Unit,
+    private val onLoginSubmitDispatched: (requestId: Int, ok: Boolean, reason: String) -> Unit,
     private val onSessionProbeResult: (probeToken: Int, httpStatus: Int, retZero: Boolean) -> Unit,
     private val onL1SyncSuccess: (runId: Int, xnxq: String, zclistJson: String, kbJson: String, usedPath: String) -> Unit,
     private val onL1SyncFailure: (runId: Int, kind: String, httpStatus: Int, finalUrl: String, snippet: String) -> Unit,
@@ -156,6 +168,39 @@ private class JwxtSyncBridge(
     private val onBinaryExportFailed: (reason: String, fallbackHint: String) -> Unit,
     private val onRenderDiagReport: (summary: String) -> Unit
 ) {
+    @JavascriptInterface
+    fun reportAuthPageInspected(
+        requestId: Int,
+        hasVisibleChallenge: Boolean,
+        executionKey: String,
+        bodySnippet: String,
+        wasAfterSubmit: Boolean
+    ) {
+        mainHandler.post {
+            onAuthPageInspected(requestId, hasVisibleChallenge, executionKey, bodySnippet, wasAfterSubmit)
+        }
+    }
+
+    @JavascriptInterface
+    fun reportSendSmsResult(
+        requestId: Int,
+        httpStatus: Int,
+        retryAfterSec: Int,
+        snippet: String,
+        kind: String
+    ) {
+        mainHandler.post {
+            onSendSmsResult(requestId, httpStatus, retryAfterSec, snippet, kind)
+        }
+    }
+
+    @JavascriptInterface
+    fun reportLoginSubmitDispatched(requestId: Int, ok: Boolean, reason: String) {
+        mainHandler.post {
+            onLoginSubmitDispatched(requestId, ok, reason)
+        }
+    }
+
     @JavascriptInterface
     fun reportSessionProbe(probeToken: Int, httpStatus: Int, retZero: Boolean) {
         mainHandler.post { onSessionProbeResult(probeToken, httpStatus, retZero) }
@@ -234,6 +279,20 @@ fun JwxtSyncScreen(
     var sslErrorMessage by remember { mutableStateOf<String?>(null) }
     var exportSubstepText by remember { mutableStateOf<String?>(null) }
 
+    // V1.4.0 Native Liquid Glass SMS Auth state (SMS code is strictly transient, never persisted)
+    var presentationMode by remember { mutableStateOf(AuthPresentationMode.NATIVE_GLASS) }
+    var nativeAuthStage by remember { mutableStateOf(NativeAuthStage.CHECKING_EXISTING_SESSION) }
+    var accountInput by remember { mutableStateOf("") }
+    var accountPrefilledOnce by remember { mutableStateOf(false) }
+    var smsCodeInput by remember { mutableStateOf("") }
+    var casExecutionKey by remember { mutableStateOf("") }
+    var nativeFeedback by remember { mutableStateOf<String?>(null) }
+    var nativeFeedbackIsError by remember { mutableStateOf(false) }
+    var cooldownRemainingSeconds by remember { mutableIntStateOf(0) }
+    var authInspectRequestId by remember { mutableIntStateOf(0) }
+    var sendSmsRequestId by remember { mutableIntStateOf(0) }
+    var loginSubmitRequestId by remember { mutableIntStateOf(0) }
+
     // Guard counters & cancellation token for event-driven automatic sync + V1.2.1 P0 first-login recovery
     var portalAutoHopCount by remember { mutableIntStateOf(0) }
     var gatewayPostAuthHopCount by remember { mutableIntStateOf(0) }
@@ -300,9 +359,77 @@ fun JwxtSyncScreen(
         cancelInPageAutomation(webViewRef)
         downloadInFlight = false
         autoSyncEnabled = false
+        presentationMode = AuthPresentationMode.OFFICIAL_WEBVIEW
         stage = SyncStage.MANUAL_ASSIST
         statusBanner = banner
         viewModel.logDiag("FALLBACK", "降级至手动辅助模式：$reasonLog")
+    }
+
+    fun switchToOfficialWebView(reasonLog: String, banner: String, fallbackStage: NativeAuthStage) {
+        smsCodeInput = ""
+        authInspectRequestId += 1
+        sendSmsRequestId += 1
+        loginSubmitRequestId += 1
+        nativeAuthStage = fallbackStage
+        presentationMode = AuthPresentationMode.OFFICIAL_WEBVIEW
+        statusBanner = banner
+        viewModel.logDiag("AUTH", "切换至官方网页认证：$reasonLog")
+    }
+
+    // Opt-in remembered account prefill (ONLY if user previously checked "记住账号"; default OFF)
+    LaunchedEffect(state.rememberAuthAccount, state.savedAuthAccount) {
+        if (!accountPrefilledOnce && state.rememberAuthAccount && state.savedAuthAccount.isNotBlank() && accountInput.isBlank()) {
+            accountInput = state.savedAuthAccount
+            accountPrefilledOnce = true
+        }
+    }
+
+    // Persistent SMS cooldown ticker (backed by DataStore; NEVER resets on screen rebuild or restart)
+    LaunchedEffect(state.smsCooldownUntilEpochMs) {
+        while (true) {
+            val remaining = NativeAuthStateMachine.computeRemainingCooldownSeconds(
+                cooldownUntilEpochMs = state.smsCooldownUntilEpochMs,
+                nowEpochMs = System.currentTimeMillis()
+            )
+            cooldownRemainingSeconds = remaining
+            if (remaining <= 0) break
+            delay(500L)
+        }
+    }
+
+    // Watchdog guards for native auth preparation & gateway handoff (never stalls forever)
+    LaunchedEffect(presentationMode, nativeAuthStage, authInspectRequestId) {
+        if (presentationMode != AuthPresentationMode.NATIVE_GLASS) return@LaunchedEffect
+        when (nativeAuthStage) {
+            NativeAuthStage.CHECKING_EXISTING_SESSION,
+            NativeAuthStage.PREPARING_AUTH -> {
+                delay(NativeAuthStateMachine.PREPARE_AUTH_TIMEOUT_MS)
+                if (presentationMode == AuthPresentationMode.NATIVE_GLASS &&
+                    (nativeAuthStage == NativeAuthStage.CHECKING_EXISTING_SESSION || nativeAuthStage == NativeAuthStage.PREPARING_AUTH) &&
+                    state.preview == null && !state.isParsing
+                ) {
+                    switchToOfficialWebView(
+                        reasonLog = "原生认证准备超时(${NativeAuthStateMachine.PREPARE_AUTH_TIMEOUT_MS}ms)",
+                        banner = "认证页初始化较慢，已切换至官方网页登录，完成后将自动同步课表",
+                        fallbackStage = NativeAuthStage.NATIVE_UNAVAILABLE_FALLBACK
+                    )
+                }
+            }
+            NativeAuthStage.COMPLETING_GATEWAY_HANDOFF -> {
+                delay(20_000L)
+                if (presentationMode == AuthPresentationMode.NATIVE_GLASS &&
+                    nativeAuthStage == NativeAuthStage.COMPLETING_GATEWAY_HANDOFF &&
+                    !sessionVerified && state.preview == null && !state.isParsing
+                ) {
+                    switchToOfficialWebView(
+                        reasonLog = "认证后网关与教务衔接超限(20s)",
+                        banner = "网关跳转耗时较长，已展示当前官方页面便于确认，登录态已保留",
+                        fallbackStage = NativeAuthStage.NATIVE_UNAVAILABLE_FALLBACK
+                    )
+                }
+            }
+            else -> Unit
+        }
     }
 
     val displayHost = remember(currentUrl) {
@@ -370,6 +497,8 @@ fun JwxtSyncScreen(
         viewModel.startNewSyncDiagnostics()
         JwxtExcelDownloader.cleanupTempDir(context.cacheDir)
         onDispose {
+            smsCodeInput = ""
+            casExecutionKey = ""
             cancelPendingPostAuthTimers()
             popupWebViews.toList().forEach { pw ->
                 runCatching {
@@ -389,18 +518,35 @@ fun JwxtSyncScreen(
 
     BackHandler {
         val wv = webViewRef
-        if (wv != null && wv.canGoBack() && (stage == SyncStage.AWAITING_USER_AUTH || stage == SyncStage.MANUAL_ASSIST)) {
+        if (presentationMode == AuthPresentationMode.OFFICIAL_WEBVIEW &&
+            wv != null &&
+            wv.canGoBack() &&
+            (stage == SyncStage.AWAITING_USER_AUTH || stage == SyncStage.MANUAL_ASSIST)
+        ) {
             wv.goBack()
         } else {
+            smsCodeInput = ""
             onClose()
         }
     }
 
-    fun triggerRelogin() {
+    /**
+     * Clears ONLY local WebView cookies & in-memory auth state.
+     * Clearly distinguished from school server-side logout; preserves all synced local Room courses.
+     */
+    fun clearLocalSessionAndRestart(stayInNativeMode: Boolean = false) {
         sslErrorMessage = null
-        statusBanner = "已清除浏览器会话，请通过官方融合门户重新登录"
+        smsCodeInput = ""
+        casExecutionKey = ""
+        authInspectRequestId += 1
+        sendSmsRequestId += 1
+        loginSubmitRequestId += 1
+        val clearedNotice = "已清除本机教务登录会话（不影响本地课表；如需退出学校服务端请前往官方网页手动注销）"
+        statusBanner = clearedNotice
+        nativeFeedback = clearedNotice
+        nativeFeedbackIsError = false
         viewModel.clearError()
-        viewModel.logDiag("AUTH", "用户主动触发重新登录（清理 WebView Cookie）")
+        viewModel.logDiag("AUTH", "用户主动清除本机浏览器会话（不清除本地课表，非服务端注销）")
         cancelInPageAutomation(webViewRef)
         portalAutoHopCount = 0
         gatewayPostAuthHopCount = 0
@@ -418,13 +564,153 @@ fun JwxtSyncScreen(
         lastDownloadAcceptedAtMs = 0L
         lastDownloadFingerprint = null
         autoSyncEnabled = true
-        stage = SyncStage.AWAITING_USER_AUTH
+        stage = SyncStage.CHECKING_SESSION
+        nativeAuthStage = NativeAuthStage.PREPARING_AUTH
+        presentationMode = if (stayInNativeMode) AuthPresentationMode.NATIVE_GLASS else AuthPresentationMode.OFFICIAL_WEBVIEW
         val cm = CookieManager.getInstance()
         cm.removeAllCookies {
             cm.flush()
             webViewRef?.apply {
                 clearHistory()
-                loadUrl(JwxtOnlineImportConfig.PORTAL_URL)
+                loadUrl(
+                    if (stayInNativeMode) JwxtOnlineImportConfig.JWXT_ADMIN_URL
+                    else JwxtOnlineImportConfig.PORTAL_URL
+                )
+            }
+        }
+    }
+
+    fun inspectNativeAuthPage(wv: WebView, wasAfterSubmit: Boolean) {
+        val pageUrl = wv.url ?: currentUrl
+        if (!NativeAuthStateMachine.isTrustedAuthOrigin(pageUrl)) {
+            viewModel.logDiag("AUTH_GUARD", "跳过非 auth.ccsut.cn 同源页面检测")
+            return
+        }
+        authInspectRequestId += 1
+        val reqId = authInspectRequestId
+        nativeAuthStage = if (wasAfterSubmit) NativeAuthStage.SUBMITTING_LOGIN else NativeAuthStage.PREPARING_AUTH
+        viewModel.logDiag("AUTH", "在 auth.ccsut.cn 执行同源认证页状态检测 (req=$reqId, afterSubmit=$wasAfterSubmit)")
+        wv.evaluateJavascript(
+            NativeAuthScripts.buildInspectAuthPageScript(
+                requestId = reqId,
+                wasAfterSubmit = wasAfterSubmit
+            ),
+            null
+        )
+    }
+
+    fun requestNativeSmsCode() {
+        val wv = webViewRef
+        if (cooldownRemainingSeconds > 0) {
+            nativeFeedback = "请遵守发送间隔，${cooldownRemainingSeconds} 秒后再获取验证码"
+            nativeFeedbackIsError = true
+            return
+        }
+        when (val accCheck = NativeAuthStateMachine.validateAccount(accountInput)) {
+            is AccountValidationResult.Invalid -> {
+                nativeFeedback = accCheck.message
+                nativeFeedbackIsError = true
+                return
+            }
+            is AccountValidationResult.Valid -> {
+                if (wv == null || !NativeAuthStateMachine.isTrustedAuthOrigin(wv.url ?: currentUrl)) {
+                    switchToOfficialWebView(
+                        reasonLog = "发码前页面非 auth.ccsut.cn 同源",
+                        banner = "认证会话已变化，请通过官方网页完成登录",
+                        fallbackStage = NativeAuthStage.NATIVE_UNAVAILABLE_FALLBACK
+                    )
+                    return
+                }
+                viewModel.persistAccountIfRemembered(accCheck.normalized)
+                sendSmsRequestId += 1
+                val reqId = sendSmsRequestId
+                nativeAuthStage = NativeAuthStage.SENDING_CODE
+                nativeFeedback = null
+                nativeFeedbackIsError = false
+                viewModel.logDiag(
+                    "AUTH",
+                    "发起同源短信验证码请求 (req=$reqId, kind=${accCheck.kind}, masked=${NativeAuthStateMachine.maskAccountForDisplay(accCheck.normalized)})"
+                )
+                wv.evaluateJavascript(
+                    NativeAuthScripts.buildSendSmsCodeScript(
+                        requestId = reqId,
+                        normalizedDigitsAccount = accCheck.normalized
+                    ),
+                    null
+                )
+                scheduleManagedTimer(NativeAuthStateMachine.SEND_CODE_TIMEOUT_MS + 2_000L) {
+                    if (reqId == sendSmsRequestId && nativeAuthStage == NativeAuthStage.SENDING_CODE) {
+                        sendSmsRequestId += 1
+                        nativeAuthStage = NativeAuthStage.READY_FOR_INPUT
+                        nativeFeedback = "验证码请求超时，请检查网络后重试或切换官方网页登录"
+                        nativeFeedbackIsError = true
+                        viewModel.logDiag("AUTH", "短信验证码发送看门狗超时 (req=$reqId)")
+                    }
+                }
+            }
+        }
+    }
+
+    fun submitNativeSmsLogin() {
+        val wv = webViewRef
+        val accCheck = NativeAuthStateMachine.validateAccount(accountInput)
+        if (accCheck is AccountValidationResult.Invalid) {
+            nativeFeedback = accCheck.message
+            nativeFeedbackIsError = true
+            return
+        }
+        val codeCheck = NativeAuthStateMachine.validateSmsCode(smsCodeInput)
+        if (codeCheck is SmsCodeValidationResult.Invalid) {
+            nativeFeedback = codeCheck.message
+            nativeFeedbackIsError = true
+            return
+        }
+        val validAccount = (accCheck as AccountValidationResult.Valid).normalized
+        val validCode = (codeCheck as SmsCodeValidationResult.Valid).normalized
+
+        if (wv == null || casExecutionKey.isBlank() || !NativeAuthStateMachine.isTrustedAuthOrigin(wv.url ?: currentUrl)) {
+            smsCodeInput = ""
+            switchToOfficialWebView(
+                reasonLog = "提交前缺少有效 executionKey 或非 auth.ccsut.cn 同源",
+                banner = "认证令牌已刷新，请通过官方网页完成登录",
+                fallbackStage = NativeAuthStage.NATIVE_UNAVAILABLE_FALLBACK
+            )
+            return
+        }
+
+        viewModel.persistAccountIfRemembered(validAccount)
+        // Immediately wipe SMS code from UI state so it never lingers in memory
+        smsCodeInput = ""
+        hasVisitedAuthLogin = true
+        loginSubmitRequestId += 1
+        val reqId = loginSubmitRequestId
+        nativeAuthStage = NativeAuthStage.SUBMITTING_LOGIN
+        nativeFeedback = null
+        nativeFeedbackIsError = false
+        viewModel.logDiag(
+            "AUTH",
+            "提交标准 CAS 短信登录表单 (req=$reqId, masked=${NativeAuthStateMachine.maskAccountForDisplay(validAccount)})"
+        )
+        wv.evaluateJavascript(
+            NativeAuthScripts.buildSubmitSmsLoginFormScript(
+                requestId = reqId,
+                normalizedDigitsAccount = validAccount,
+                normalizedDigitsSmsCode = validCode,
+                executionKey = casExecutionKey
+            ),
+            null
+        )
+        scheduleManagedTimer(NativeAuthStateMachine.SUBMIT_LOGIN_TIMEOUT_MS) {
+            if (reqId == loginSubmitRequestId &&
+                presentationMode == AuthPresentationMode.NATIVE_GLASS &&
+                nativeAuthStage == NativeAuthStage.SUBMITTING_LOGIN &&
+                !sessionVerified
+            ) {
+                switchToOfficialWebView(
+                    reasonLog = "原生表单登录提交超时(${NativeAuthStateMachine.SUBMIT_LOGIN_TIMEOUT_MS}ms)",
+                    banner = "认证响应超时，已展示当前官方网页便于您确认或完成验证",
+                    fallbackStage = NativeAuthStage.NATIVE_UNAVAILABLE_FALLBACK
+                )
             }
         }
     }
@@ -513,7 +799,7 @@ fun JwxtSyncScreen(
                         totalAutoRedirects += 1
                         sessionProbeRetryCount += 1
                         flushCookiesQuietly()
-                        webViewRef?.loadUrl(JwxtOnlineImportConfig.JWXT_ADMIN_URL)
+                        webViewRef?.loadUrl(JwxtOnlineImportConfig.JWXT_CASLOGIN_URL)
                     }
                     PostAuthProbeAction.REDIRECT_TO_PORTAL_AUTH -> {
                         totalAutoRedirects += 1
@@ -799,11 +1085,27 @@ fun JwxtSyncScreen(
                                 }
                             )
                             DropdownMenuItem(
-                                text = { Text("重新登录（清除会话）") },
+                                text = { Text("返回原生快捷登录") },
+                                leadingIcon = { Icon(Icons.Rounded.Lock, contentDescription = null) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    presentationMode = AuthPresentationMode.NATIVE_GLASS
+                                    webViewRef?.let { wv ->
+                                        if (NativeAuthStateMachine.isTrustedAuthOrigin(wv.url)) {
+                                            inspectNativeAuthPage(wv, wasAfterSubmit = false)
+                                        } else {
+                                            nativeAuthStage = NativeAuthStage.CHECKING_EXISTING_SESSION
+                                            wv.loadUrl(JwxtOnlineImportConfig.JWXT_ADMIN_URL)
+                                        }
+                                    }
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("清除本地登录会话") },
                                 leadingIcon = { Icon(Icons.Rounded.RestartAlt, contentDescription = null) },
                                 onClick = {
                                     showOverflowMenu = false
-                                    triggerRelogin()
+                                    clearLocalSessionAndRestart(stayInNativeMode = false)
                                 }
                             )
                             DropdownMenuItem(
@@ -1012,7 +1314,7 @@ fun JwxtSyncScreen(
                         Icon(Icons.Rounded.ErrorOutline, contentDescription = null, tint = glassColors.error, modifier = Modifier.size(17.dp))
                         Text(err, style = MaterialTheme.typography.bodySmall, color = glassColors.error, modifier = Modifier.weight(1f))
                         if (state.requiresRelogin) {
-                            TextButton(onClick = { triggerRelogin() }) { Text("重新登录") }
+                            TextButton(onClick = { clearLocalSessionAndRestart(stayInNativeMode = false) }) { Text("清除并重登") }
                         } else {
                             TextButton(onClick = { viewModel.clearError() }) { Text("关闭") }
                         }
@@ -1053,12 +1355,184 @@ fun JwxtSyncScreen(
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
+                update = { wv ->
+                    wv.visibility = if (presentationMode == AuthPresentationMode.OFFICIAL_WEBVIEW) {
+                        View.VISIBLE
+                    } else {
+                        View.INVISIBLE
+                    }
+                },
                 factory = { ctx ->
                     buildSyncWebView(
                         context = ctx,
                         mainHandler = mainHandler,
                         viewModel = viewModel,
                         popupWebViews = popupWebViews,
+                        onAuthPageInspected = { reqId, hasVisibleChallenge, executionKey, bodySnippet, wasAfterSubmit ->
+                            val guard = NativeAuthStateMachine.validateNativeAuthBridgeCall(
+                                currentPageUrl = webViewRef?.url,
+                                presentationMode = presentationMode,
+                                currentStage = nativeAuthStage,
+                                allowedStages = setOf(
+                                    NativeAuthStage.CHECKING_EXISTING_SESSION,
+                                    NativeAuthStage.PREPARING_AUTH,
+                                    NativeAuthStage.READY_FOR_INPUT,
+                                    NativeAuthStage.SUBMITTING_LOGIN
+                                ),
+                                callbackRequestId = reqId,
+                                activeRequestId = authInspectRequestId
+                            )
+                            if (!guard.allowed) {
+                                viewModel.logDiag("AUTH_GUARD", "拦截非可信/过期认证页回调: ${guard.rejectReason}")
+                                return@buildSyncWebView
+                            }
+                            val outcome = NativeAuthStateMachine.classifyCasPageOrPostResult(
+                                currentUrl = webViewRef?.url,
+                                bodySnippet = bodySnippet,
+                                hasVisibleCaptchaOrSlider = hasVisibleChallenge,
+                                extractedExecutionKey = executionKey.ifBlank { null },
+                                wasAfterSubmit = wasAfterSubmit
+                            )
+                            viewModel.logDiag("AUTH", "认证页状态分类: ${outcome::class.simpleName} (afterSubmit=$wasAfterSubmit)")
+                            when (outcome) {
+                                is CasPageInspectionOutcome.Ready -> {
+                                    casExecutionKey = outcome.executionKey
+                                    nativeAuthStage = NativeAuthStage.READY_FOR_INPUT
+                                }
+                                is CasPageInspectionOutcome.RedirectingToGateway -> {
+                                    nativeAuthStage = NativeAuthStage.COMPLETING_GATEWAY_HANDOFF
+                                }
+                                is CasPageInspectionOutcome.CodeInvalidOrExpired -> {
+                                    smsCodeInput = ""
+                                    if (!outcome.refreshedExecutionKey.isNullOrBlank()) {
+                                        casExecutionKey = outcome.refreshedExecutionKey
+                                        nativeFeedback = outcome.userMessage
+                                        nativeFeedbackIsError = true
+                                        nativeAuthStage = NativeAuthStage.READY_FOR_INPUT
+                                    } else {
+                                        switchToOfficialWebView(
+                                            reasonLog = outcome.diagReason,
+                                            banner = "${outcome.userMessage}，请通过官方网页继续登录",
+                                            fallbackStage = NativeAuthStage.NATIVE_UNAVAILABLE_FALLBACK
+                                        )
+                                    }
+                                }
+                                is CasPageInspectionOutcome.AccountAlreadyOnline -> {
+                                    smsCodeInput = ""
+                                    if (executionKey.isNotBlank()) casExecutionKey = executionKey
+                                    nativeFeedback = outcome.userMessage
+                                    nativeFeedbackIsError = true
+                                    nativeAuthStage = NativeAuthStage.READY_FOR_INPUT
+                                }
+                                is CasPageInspectionOutcome.RateLimited -> {
+                                    smsCodeInput = ""
+                                    if (executionKey.isNotBlank()) casExecutionKey = executionKey
+                                    viewModel.recordSmsCooldown(outcome.retryAfterSeconds)
+                                    nativeFeedback = outcome.userMessage
+                                    nativeFeedbackIsError = true
+                                    nativeAuthStage = NativeAuthStage.READY_FOR_INPUT
+                                }
+                                is CasPageInspectionOutcome.SecurityChallengeRequired -> {
+                                    switchToOfficialWebView(
+                                        reasonLog = outcome.diagReason,
+                                        banner = outcome.userMessage,
+                                        fallbackStage = NativeAuthStage.SECURITY_CHALLENGE_REQUIRED
+                                    )
+                                }
+                                is CasPageInspectionOutcome.NativeUnavailable -> {
+                                    switchToOfficialWebView(
+                                        reasonLog = outcome.diagReason,
+                                        banner = outcome.userMessage,
+                                        fallbackStage = NativeAuthStage.NATIVE_UNAVAILABLE_FALLBACK
+                                    )
+                                }
+                            }
+                        },
+                        onSendSmsResult = { reqId, httpStatus, retryAfterSec, snippet, kind ->
+                            val guard = NativeAuthStateMachine.validateNativeAuthBridgeCall(
+                                currentPageUrl = webViewRef?.url,
+                                presentationMode = presentationMode,
+                                currentStage = nativeAuthStage,
+                                allowedStages = setOf(NativeAuthStage.SENDING_CODE),
+                                callbackRequestId = reqId,
+                                activeRequestId = sendSmsRequestId
+                            )
+                            if (!guard.allowed) {
+                                viewModel.logDiag("AUTH_GUARD", "拦截非可信/过期发码回调: ${guard.rejectReason}")
+                                return@buildSyncWebView
+                            }
+                            sendSmsRequestId += 1
+                            cancelPendingPostAuthTimers()
+                            val outcome = NativeAuthStateMachine.classifySendCodeResponse(
+                                httpStatus = httpStatus,
+                                responseBody = snippet,
+                                errorKind = kind,
+                                retryAfterHeaderSeconds = retryAfterSec.takeIf { it > 0 }
+                            )
+                            viewModel.logDiag("AUTH", "短信验证码请求结果: ${outcome::class.simpleName} (http=$httpStatus)")
+                            when (outcome) {
+                                is SendCodeOutcome.Sent -> {
+                                    viewModel.recordSmsCooldown(outcome.cooldownSeconds)
+                                    nativeFeedback = outcome.userMessage
+                                    nativeFeedbackIsError = false
+                                    nativeAuthStage = NativeAuthStage.READY_FOR_INPUT
+                                }
+                                is SendCodeOutcome.RateLimited -> {
+                                    viewModel.recordSmsCooldown(outcome.retryAfterSeconds)
+                                    nativeFeedback = outcome.userMessage
+                                    nativeFeedbackIsError = true
+                                    nativeAuthStage = NativeAuthStage.READY_FOR_INPUT
+                                }
+                                is SendCodeOutcome.SecurityChallengeRequired -> {
+                                    switchToOfficialWebView(
+                                        reasonLog = outcome.diagReason,
+                                        banner = outcome.userMessage,
+                                        fallbackStage = NativeAuthStage.SECURITY_CHALLENGE_REQUIRED
+                                    )
+                                }
+                                is SendCodeOutcome.NativeUnavailable -> {
+                                    switchToOfficialWebView(
+                                        reasonLog = outcome.diagReason,
+                                        banner = outcome.userMessage,
+                                        fallbackStage = NativeAuthStage.NATIVE_UNAVAILABLE_FALLBACK
+                                    )
+                                }
+                                is SendCodeOutcome.InvalidAccount -> {
+                                    nativeFeedback = outcome.userMessage
+                                    nativeFeedbackIsError = true
+                                    nativeAuthStage = NativeAuthStage.READY_FOR_INPUT
+                                }
+                                is SendCodeOutcome.NetworkError -> {
+                                    nativeFeedback = outcome.userMessage
+                                    nativeFeedbackIsError = true
+                                    nativeAuthStage = NativeAuthStage.READY_FOR_INPUT
+                                }
+                            }
+                        },
+                        onLoginSubmitDispatched = { reqId, ok, reason ->
+                            val guard = NativeAuthStateMachine.validateNativeAuthBridgeCall(
+                                currentPageUrl = webViewRef?.url,
+                                presentationMode = presentationMode,
+                                currentStage = nativeAuthStage,
+                                allowedStages = setOf(NativeAuthStage.SUBMITTING_LOGIN),
+                                callbackRequestId = reqId,
+                                activeRequestId = loginSubmitRequestId
+                            )
+                            if (!guard.allowed) {
+                                viewModel.logDiag("AUTH_GUARD", "拦截非可信/过期登录提交回调: ${guard.rejectReason}")
+                                return@buildSyncWebView
+                            }
+                            if (!ok) {
+                                viewModel.logDiag("AUTH", "原生登录表单提交受阻: $reason")
+                                switchToOfficialWebView(
+                                    reasonLog = "form_submit_failed($reason)",
+                                    banner = "无法直接提交认证表单，已切换至官方网页登录",
+                                    fallbackStage = NativeAuthStage.NATIVE_UNAVAILABLE_FALLBACK
+                                )
+                            } else {
+                                viewModel.logDiag("AUTH", "标准 CAS 登录表单已提交，等待认证与网关跳转")
+                            }
+                        },
                         onUrlChanged = { url, back ->
                             val previousCategory = JwxtSyncStateMachine.classifyUrl(currentUrl)
                             currentUrl = url
@@ -1069,6 +1543,11 @@ fun JwxtSyncScreen(
                             cancelPendingPostAuthTimers()
                             if (previousCategory == JwxtPageCategory.AUTH_LOGIN && cat != JwxtPageCategory.AUTH_LOGIN) {
                                 flushCookiesQuietly()
+                                casExecutionKey = ""
+                                smsCodeInput = ""
+                                if (presentationMode == AuthPresentationMode.NATIVE_GLASS) {
+                                    nativeAuthStage = NativeAuthStage.COMPLETING_GATEWAY_HANDOFF
+                                }
                                 viewModel.logUrlDiag("AUTH", "离开统一身份认证页，已刷新 WebView Cookie", url)
                             }
 
@@ -1110,7 +1589,19 @@ fun JwxtSyncScreen(
                             sslErrorMessage = "安全拦截：$host 的 HTTPS 证书校验未通过，已停止加载。"
                             cancelInPageAutomation(webViewRef)
                             autoSyncEnabled = false
+                            presentationMode = AuthPresentationMode.OFFICIAL_WEBVIEW
                             stage = SyncStage.MANUAL_ASSIST
+                        },
+                        onMainFrameLoadError = { _, _, desc ->
+                            cancelPendingPostAuthTimers()
+                            casExecutionKey = ""
+                            val msg = "无法连接学校认证服务（${desc.ifBlank { "网络不可用" }}），请检查网络后重试，或使用本地 Excel 导入"
+                            statusBanner = msg
+                            nativeFeedback = msg
+                            nativeFeedbackIsError = true
+                            if (presentationMode == AuthPresentationMode.NATIVE_GLASS) {
+                                nativeAuthStage = NativeAuthStage.READY_FOR_INPUT
+                            }
                         },
                         onPageFinished = { wv, url ->
                             val category = JwxtSyncStateMachine.classifyUrl(url)
@@ -1124,7 +1615,6 @@ fun JwxtSyncScreen(
 
                             when (category) {
                                 JwxtPageCategory.AUTH_LOGIN -> {
-                                    // User must authenticate normally (password/captcha/slider); NEVER inject scripts here
                                     hasVisitedAuthLogin = true
                                     activeProbeToken += 1
                                     cancelPendingPostAuthTimers()
@@ -1132,19 +1622,38 @@ fun JwxtSyncScreen(
                                     exportDownloadPending = false
                                     nextRunId()
                                     stage = SyncStage.AWAITING_USER_AUTH
+                                    if (presentationMode == AuthPresentationMode.NATIVE_GLASS) {
+                                        if (NativeAuthStateMachine.isTrustedAuthOrigin(url)) {
+                                            val afterSubmit = nativeAuthStage == NativeAuthStage.SUBMITTING_LOGIN
+                                            inspectNativeAuthPage(wv, wasAfterSubmit = afterSubmit)
+                                        } else {
+                                            switchToOfficialWebView(
+                                                reasonLog = "认证页落点非 auth.ccsut.cn",
+                                                banner = "当前登录页位于其他官方认证入口，请直接完成验证",
+                                                fallbackStage = NativeAuthStage.NATIVE_UNAVAILABLE_FALLBACK
+                                            )
+                                        }
+                                    }
                                 }
                                 JwxtPageCategory.GATEWAY -> {
                                     sessionVerified = false
                                     flushCookiesQuietly()
                                     // If user ALREADY completed auth and gateway lands on post-auth portal without redirecting to JWXT,
-                                    // wait briefly (1.5s) for natural redirect; if still parked here, advance automatically to JWXT once.
+                                    // wait briefly (1.5s) for natural redirect; if still parked here, advance automatically to JWXT CAS SSO!
                                     if (hasVisitedAuthLogin &&
                                         JwxtSyncStateMachine.isGatewayPostAuthLandingUrl(url) &&
                                         gatewayPostAuthHopCount < JwxtSyncStateMachine.MAX_GATEWAY_POST_AUTH_HOPS &&
                                         totalAutoRedirects < JwxtSyncStateMachine.MAX_AUTO_REDIRECT_BUDGET
                                     ) {
                                         stage = SyncStage.VERIFYING_JWXT_SESSION
-                                        viewModel.logUrlDiag("NAV", "认证后抵达网关页，等待自动重定向或自动前往教务入口", url)
+                                        if (presentationMode == AuthPresentationMode.NATIVE_GLASS) {
+                                            nativeAuthStage = if (hasVisitedAuthLogin) {
+                                                NativeAuthStage.COMPLETING_GATEWAY_HANDOFF
+                                            } else {
+                                                NativeAuthStage.PREPARING_AUTH
+                                            }
+                                        }
+                                        viewModel.logUrlDiag("NAV", "认证后抵达网关页，等待自动重定向或自动衔接教务 CAS 入口", url)
                                         scheduleManagedTimer(1_500L) {
                                             val activeWv = webViewRef ?: return@scheduleManagedTimer
                                             val nowUrl = activeWv.url ?: currentUrl
@@ -1157,25 +1666,36 @@ fun JwxtSyncScreen(
                                                 gatewayPostAuthHopCount += 1
                                                 totalAutoRedirects += 1
                                                 flushCookiesQuietly()
+                                                val targetJwxtUrl = if (gatewayPostAuthHopCount == 1) {
+                                                    JwxtOnlineImportConfig.JWXT_CASLOGIN_URL
+                                                } else {
+                                                    JwxtOnlineImportConfig.JWXT_ADMIN_URL
+                                                }
                                                 viewModel.logDiag(
                                                     "NAV",
                                                     "网关页未自动跳转，主动导航至教务入口 (#$gatewayPostAuthHopCount, totalRedir=$totalAutoRedirects)"
                                                 )
-                                                activeWv.loadUrl(JwxtOnlineImportConfig.JWXT_ADMIN_URL)
+                                                activeWv.loadUrl(targetJwxtUrl)
                                             }
                                         }
                                     } else {
-                                        // Pre-login gateway or active verification step: keep WebView fully visible
                                         stage = SyncStage.AWAITING_USER_AUTH
                                     }
                                 }
                                 JwxtPageCategory.PORTAL_HOME -> {
                                     flushCookiesQuietly()
-                                    // Authenticated fusion portal reached -> brief settle (500ms) then jump to JWXT (bounded against loops)
+                                    // Authenticated fusion portal reached -> brief settle (500ms) then jump straight to JWXT CAS SSO
                                     if (portalAutoHopCount < JwxtSyncStateMachine.MAX_PORTAL_AUTO_HOPS &&
                                         totalAutoRedirects < JwxtSyncStateMachine.MAX_AUTO_REDIRECT_BUDGET
                                     ) {
                                         stage = SyncStage.VERIFYING_JWXT_SESSION
+                                        if (presentationMode == AuthPresentationMode.NATIVE_GLASS) {
+                                            nativeAuthStage = if (hasVisitedAuthLogin) {
+                                                NativeAuthStage.COMPLETING_GATEWAY_HANDOFF
+                                            } else {
+                                                NativeAuthStage.PREPARING_AUTH
+                                            }
+                                        }
                                         scheduleManagedTimer(500L) {
                                             val activeWv = webViewRef ?: return@scheduleManagedTimer
                                             if (autoSyncEnabled &&
@@ -1185,11 +1705,16 @@ fun JwxtSyncScreen(
                                                 portalAutoHopCount += 1
                                                 totalAutoRedirects += 1
                                                 flushCookiesQuietly()
+                                                val targetJwxtUrl = if (portalAutoHopCount == 1) {
+                                                    JwxtOnlineImportConfig.JWXT_CASLOGIN_URL
+                                                } else {
+                                                    JwxtOnlineImportConfig.JWXT_ADMIN_URL
+                                                }
                                                 viewModel.logDiag(
                                                     "NAV",
-                                                    "融合门户已加载，自动跳转教务系统 (#$portalAutoHopCount, totalRedir=$totalAutoRedirects)"
+                                                    "融合门户已加载，自动衔接教务系统 (#$portalAutoHopCount, totalRedir=$totalAutoRedirects)"
                                                 )
-                                                activeWv.loadUrl(JwxtOnlineImportConfig.JWXT_ADMIN_URL)
+                                                activeWv.loadUrl(targetJwxtUrl)
                                             }
                                         }
                                     } else {
@@ -1313,8 +1838,13 @@ fun JwxtSyncScreen(
                             wv.loadUrl(fallbackUrl)
                         },
                         onSessionProbeResult = { probeToken, httpCode, retZero ->
-                            if (probeToken != activeProbeToken) {
-                                viewModel.logDiag("AUTH", "忽略过期会话核验回调 (token=$probeToken, active=$activeProbeToken)")
+                            val probeGuard = NativeAuthStateMachine.validateJwxtSyncBridgeCall(
+                                currentPageUrl = webViewRef?.url,
+                                callbackRunId = probeToken,
+                                activeRunId = activeProbeToken
+                            )
+                            if (!probeGuard.allowed) {
+                                viewModel.logDiag("SYNC_GUARD", "拦截非可信/过期会话核验回调: ${probeGuard.rejectReason}")
                                 return@buildSyncWebView
                             }
                             cancelPendingPostAuthTimers()
@@ -1332,6 +1862,7 @@ fun JwxtSyncScreen(
                                 directScheduleNavAttempted = false
                                 clickedPrintOnSchedulePage = false
                                 printSubpageExportAttempted = false
+                                nativeAuthStage = NativeAuthStage.SYNCING_SCHEDULE
                                 viewModel.logDiag("NAV", "教务会话核验通过，优先启动 L1 同源 JSON API 同步")
                                 startL1JsonApiSync(wv, allowAutoDegradeToL2 = true)
                             } else {
@@ -1352,7 +1883,7 @@ fun JwxtSyncScreen(
                                         scheduleManagedTimer(decision.delayMs) {
                                             val activeWv = webViewRef ?: return@scheduleManagedTimer
                                             if (autoSyncEnabled && !sessionVerified &&
-                                                JwxtOnlineImportConfig.extractDisplayHost(activeWv.url) == "tls.ccsut.cn"
+                                                JwxtSyncStateMachine.isTrustedJwxtOrigin(activeWv.url)
                                             ) {
                                                 probeJwxtSession(activeWv, reasonTag = "post-auth-retry-$sessionProbeRetryCount")
                                             }
@@ -1367,13 +1898,16 @@ fun JwxtSyncScreen(
                                         scheduleManagedTimer(decision.delayMs) {
                                             val activeWv = webViewRef ?: return@scheduleManagedTimer
                                             if (autoSyncEnabled && !sessionVerified) {
-                                                activeWv.loadUrl(JwxtOnlineImportConfig.JWXT_ADMIN_URL)
+                                                activeWv.loadUrl(JwxtOnlineImportConfig.JWXT_CASLOGIN_URL)
                                             }
                                         }
                                     }
                                     PostAuthProbeAction.REDIRECT_TO_PORTAL_AUTH -> {
                                         totalAutoRedirects += 1
                                         stage = SyncStage.AWAITING_USER_AUTH
+                                        if (presentationMode == AuthPresentationMode.NATIVE_GLASS) {
+                                            nativeAuthStage = NativeAuthStage.PREPARING_AUTH
+                                        }
                                         wv.loadUrl(JwxtOnlineImportConfig.PORTAL_URL)
                                     }
                                     PostAuthProbeAction.FALLBACK_MANUAL_ASSIST -> {
@@ -1386,8 +1920,13 @@ fun JwxtSyncScreen(
                             }
                         },
                         onL1SyncSuccess = { runId, xnxq, zclistJson, kbJson, usedPath ->
-                            if (runId != syncRunId) {
-                                viewModel.logDiag("L1", "忽略过期 L1 响应 (run=$runId, active=$syncRunId)")
+                            val syncGuard = NativeAuthStateMachine.validateJwxtSyncBridgeCall(
+                                currentPageUrl = webViewRef?.url,
+                                callbackRunId = runId,
+                                activeRunId = syncRunId
+                            )
+                            if (!syncGuard.allowed) {
+                                viewModel.logDiag("SYNC_GUARD", "拦截非可信/过期 L1 响应: ${syncGuard.rejectReason}")
                                 return@buildSyncWebView
                             }
                             val allowDegrade = l1AllowAutoDegrade
@@ -1425,8 +1964,13 @@ fun JwxtSyncScreen(
                             )
                         },
                         onL1SyncFailure = { runId, kind, httpStatus, finalUrl, snippet ->
-                            if (runId != syncRunId) {
-                                viewModel.logDiag("L1", "忽略过期 L1 失败回调 (run=$runId, active=$syncRunId)")
+                            val syncGuard = NativeAuthStateMachine.validateJwxtSyncBridgeCall(
+                                currentPageUrl = webViewRef?.url,
+                                callbackRunId = runId,
+                                activeRunId = syncRunId
+                            )
+                            if (!syncGuard.allowed) {
+                                viewModel.logDiag("SYNC_GUARD", "拦截非可信/过期 L1 失败回调: ${syncGuard.rejectReason}")
                                 return@buildSyncWebView
                             }
                             cancelPendingPostAuthTimers()
@@ -1448,6 +1992,12 @@ fun JwxtSyncScreen(
                                     autoSyncEnabled = true
                                     stage = SyncStage.AWAITING_USER_AUTH
                                     statusBanner = decision.userMessage
+                                    nativeFeedback = decision.userMessage
+                                    nativeFeedbackIsError = true
+                                    if (presentationMode == AuthPresentationMode.NATIVE_GLASS && activeWv != null) {
+                                        nativeAuthStage = NativeAuthStage.PREPARING_AUTH
+                                        activeWv.loadUrl(JwxtOnlineImportConfig.PORTAL_URL)
+                                    }
                                     viewModel.logDiag("AUTH", "L1 确认教务会话已失效，停止自动重试并提示重新认证")
                                 }
                                 L1FailureAction.DEGRADE_TO_L2_EXCEL -> {
@@ -1467,12 +2017,21 @@ fun JwxtSyncScreen(
                             }
                         },
                         onCalendarMetaEnriched = { _, xnxq, zclistJson ->
+                            if (!JwxtSyncStateMachine.isTrustedJwxtOrigin(webViewRef?.url)) {
+                                viewModel.logDiag("SYNC_GUARD", "拦截非同源校历元信息回调")
+                                return@buildSyncWebView
+                            }
                             if (sessionVerified && xnxq.isNotBlank() && zclistJson.isNotBlank()) {
                                 viewModel.recordL2CalendarMetaEnrichment(xnxq, zclistJson)
                             }
                         },
                         onScheduleLocated = { runId, outcome, diag ->
-                            if (runId != syncRunId || !autoSyncEnabled || stage != SyncStage.LOCATING_SCHEDULE) {
+                            val locGuard = NativeAuthStateMachine.validateJwxtSyncBridgeCall(
+                                currentPageUrl = webViewRef?.url,
+                                callbackRunId = runId,
+                                activeRunId = syncRunId
+                            )
+                            if (!locGuard.allowed || !autoSyncEnabled || stage != SyncStage.LOCATING_SCHEDULE) {
                                 return@buildSyncWebView
                             }
                             viewModel.logDiag("NAV", "自动定位「我的课表」: outcome=$outcome | $diag")
@@ -1499,7 +2058,12 @@ fun JwxtSyncScreen(
                             }
                         },
                         onScheduleReady = { runId, ready, diag ->
-                            if (runId != syncRunId || !autoSyncEnabled || stage != SyncStage.WAITING_SCHEDULE_READY) {
+                            val readyGuard = NativeAuthStateMachine.validateJwxtSyncBridgeCall(
+                                currentPageUrl = webViewRef?.url,
+                                callbackRunId = runId,
+                                activeRunId = syncRunId
+                            )
+                            if (!readyGuard.allowed || !autoSyncEnabled || stage != SyncStage.WAITING_SCHEDULE_READY) {
                                 return@buildSyncWebView
                             }
                             viewModel.logDiag("DOM", "个人课表就绪检测: ready=$ready | $diag")
@@ -1521,7 +2085,12 @@ fun JwxtSyncScreen(
                             }
                         },
                         onExportStep = { runId, step, diag ->
-                            if (runId != syncRunId || !autoSyncEnabled) {
+                            val expGuard = NativeAuthStateMachine.validateJwxtSyncBridgeCall(
+                                currentPageUrl = webViewRef?.url,
+                                callbackRunId = runId,
+                                activeRunId = syncRunId
+                            )
+                            if (!expGuard.allowed || !autoSyncEnabled) {
                                 return@buildSyncWebView
                             }
                             viewModel.logDiag("EXPORT", "打印/导出自动化步骤: step=$step | $diag")
@@ -1733,6 +2302,93 @@ fun JwxtSyncScreen(
             }
         }
     }
+
+        // V1.4.0 Native Liquid Glass Authentication & Fast-Sync Overlay (covers WebView seamlessly)
+        if (presentationMode == AuthPresentationMode.NATIVE_GLASS) {
+            val (nativeTitle, nativeDetail) = when (nativeAuthStage) {
+                NativeAuthStage.CHECKING_EXISTING_SESSION ->
+                    "正在检测已有登录会话…" to "若本地登录态仍然有效，将直接极速同步课表（无需重新登录）"
+                NativeAuthStage.PREPARING_AUTH ->
+                    "正在连接学校统一身份认证…" to "正在准备安全认证通道，正常过程不展示网页跳转"
+                NativeAuthStage.COMPLETING_GATEWAY_HANDOFF ->
+                    "认证已通过，正在自动接入教务系统…" to "正在自动完成校园网关与教务会话建立，无需手动点击「教务系统」"
+                NativeAuthStage.SYNCING_SCHEDULE -> when (stage) {
+                    SyncStage.SYNCING_JSON_API -> "正在通过 L1 接口极速同步课表…" to "自动拉取课程安排、官方开学日期、总周数与作息时间表"
+                    SyncStage.LOCATING_SCHEDULE,
+                    SyncStage.WAITING_SCHEDULE_READY,
+                    SyncStage.EXPORTING_EXCEL -> "正在通过备用导出通道获取课表…" to (exportSubstepText ?: "自动完成官方课表导出并解析")
+                    else -> "正在解析与校验课表数据…" to "核对冲突并保护您的手动修改记录"
+                }
+                else -> "长沙工业学院统一身份认证" to ""
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {}
+                    )
+            ) {
+                LiquidGlassBackdrop()
+                NativeAuthPanel(
+                    stage = nativeAuthStage,
+                    syncStatusTitle = nativeTitle,
+                    syncStatusDetail = nativeDetail,
+                    accountInput = accountInput,
+                    onAccountChange = {
+                        accountInput = it
+                        if (nativeFeedbackIsError) nativeFeedback = null
+                    },
+                    smsCodeInput = smsCodeInput,
+                    onSmsCodeChange = {
+                        smsCodeInput = it
+                        if (nativeFeedbackIsError) nativeFeedback = null
+                    },
+                    rememberAccount = state.rememberAuthAccount,
+                    onRememberAccountChange = { checked ->
+                        viewModel.setRememberAuthAccount(checked, accountInput)
+                    },
+                    cooldownRemainingSeconds = cooldownRemainingSeconds,
+                    isExecutionKeyReady = casExecutionKey.isNotBlank(),
+                    feedbackMessage = nativeFeedback ?: state.errorMessage,
+                    isErrorFeedback = nativeFeedbackIsError || !state.errorMessage.isNullOrBlank(),
+                    onSendSmsCode = { requestNativeSmsCode() },
+                    onSubmitLogin = { submitNativeSmsLogin() },
+                    onRetryConnect = {
+                        nativeFeedback = null
+                        nativeFeedbackIsError = false
+                        casExecutionKey = ""
+                        smsCodeInput = ""
+                        nativeAuthStage = NativeAuthStage.CHECKING_EXISTING_SESSION
+                        webViewRef?.loadUrl(JwxtOnlineImportConfig.JWXT_ADMIN_URL)
+                    },
+                    onSwitchToOfficialWebView = {
+                        switchToOfficialWebView(
+                            reasonLog = "用户主动切换官方网页登录",
+                            banner = "已切换至官方网页登录（支持密码、短信与滑块验证），认证成功后将自动同步课表",
+                            fallbackStage = NativeAuthStage.NATIVE_UNAVAILABLE_FALLBACK
+                        )
+                    },
+                    onSwitchToLocalExcel = {
+                        smsCodeInput = ""
+                        onSwitchToLocalExcel()
+                    },
+                    onClearLocalSession = {
+                        clearLocalSessionAndRestart(stayInNativeMode = true)
+                    },
+                    onOpenDiagLog = { showDiagSheet = true },
+                    onClose = {
+                        smsCodeInput = ""
+                        onClose()
+                    },
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .statusBarsPadding()
+                        .navigationBarsPadding()
+                )
+            }
+        }
     }
 
     // Sanitized Diagnostic Log BottomSheet
@@ -1866,9 +2522,13 @@ private fun buildSyncWebView(
     mainHandler: Handler,
     viewModel: ImportViewModel,
     popupWebViews: MutableList<WebView>,
+    onAuthPageInspected: (requestId: Int, hasVisibleChallenge: Boolean, executionKey: String, bodySnippet: String, wasAfterSubmit: Boolean) -> Unit,
+    onSendSmsResult: (requestId: Int, httpStatus: Int, retryAfterSec: Int, snippet: String, kind: String) -> Unit,
+    onLoginSubmitDispatched: (requestId: Int, ok: Boolean, reason: String) -> Unit,
     onUrlChanged: (url: String, canGoBack: Boolean) -> Unit,
     onProgress: (Int) -> Unit,
     onSslBlocked: (host: String) -> Unit,
+    onMainFrameLoadError: (url: String?, errorCode: Int, description: String) -> Unit,
     onPageFinished: (wv: WebView, url: String) -> Unit,
     onPopupPrintPageFinished: (popupWv: WebView, url: String) -> Unit,
     onShortcutErrorFallback: (wv: WebView, fallbackUrl: String) -> Unit,
@@ -1926,6 +2586,9 @@ private fun buildSyncWebView(
 
     val sharedBridge = JwxtSyncBridge(
         mainHandler = mainHandler,
+        onAuthPageInspected = onAuthPageInspected,
+        onSendSmsResult = onSendSmsResult,
+        onLoginSubmitDispatched = onLoginSubmitDispatched,
         onSessionProbeResult = onSessionProbeResult,
         onL1SyncSuccess = onL1SyncSuccess,
         onL1SyncFailure = onL1SyncFailure,
@@ -2012,6 +2675,8 @@ private fun buildSyncWebView(
     }
 
     webView.webViewClient = object : WebViewClient() {
+        private var currentMainFrameFailed = false
+
         override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
             val targetUrl = request?.url?.toString() ?: return false
             if (request.isForMainFrame) {
@@ -2025,6 +2690,7 @@ private fun buildSyncWebView(
 
         override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
             super.onPageStarted(view, url, favicon)
+            currentMainFrameFailed = false
             if (url != null) {
                 viewModel.logUrlDiag("PAGE", "onPageStarted", url)
                 onUrlChanged(url, view?.canGoBack() == true)
@@ -2033,6 +2699,9 @@ private fun buildSyncWebView(
 
         override fun onPageFinished(view: WebView?, url: String?) {
             super.onPageFinished(view, url)
+            if (currentMainFrameFailed) {
+                return
+            }
             if (view != null && url != null) {
                 onUrlChanged(url, view.canGoBack())
                 onPageFinished(view, url)
@@ -2080,6 +2749,10 @@ private fun buildSyncWebView(
                 "main=$isMain errCode=${error?.errorCode} desc=$desc",
                 url
             )
+            if (isMain && !desc.contains("ERR_ABORTED", ignoreCase = true)) {
+                currentMainFrameFailed = true
+                onMainFrameLoadError(url, error?.errorCode ?: -1, desc)
+            }
             if (isMain && view != null && JwxtOnlineImportConfig.isShortcutUrl(url)) {
                 onShortcutErrorFallback(view, JwxtOnlineImportConfig.resolveShortcutFallback(url))
             }

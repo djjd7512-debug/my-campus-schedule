@@ -27,6 +27,9 @@ object JwxtOnlineImportConfig {
     /** Official JWXT educational administration entry. */
     const val JWXT_ADMIN_URL = "https://tls.ccsut.cn/admin?sfjrxk=1"
 
+    /** Official JWXT CAS SSO handoff entry used right after unified auth to bind tls session. */
+    const val JWXT_CASLOGIN_URL = "https://tls.ccsut.cn/admin/caslogin"
+
     /**
      * Optional personal schedule shortcut observed in real user navigation.
      * The 32-char identifier may change across sessions/terms, so it is NEVER

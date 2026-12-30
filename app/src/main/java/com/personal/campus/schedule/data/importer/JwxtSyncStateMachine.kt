@@ -457,7 +457,14 @@ object JwxtSyncStateMachine {
             path.contains("/verify") ||
             path.contains("/auth") ||
             path.contains("/passport")
-        return !isAuthStep && (path.contains("/portal") || path == "/" || path.isEmpty())
+        return !isAuthStep && (
+            path.contains("/portal") ||
+                path.contains("/app_center") ||
+                path.contains("/home") ||
+                path.contains("/index") ||
+                path == "/" ||
+                path.isEmpty()
+            )
     }
 
     /**
