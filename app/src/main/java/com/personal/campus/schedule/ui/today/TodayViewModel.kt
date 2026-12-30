@@ -53,6 +53,8 @@ data class TodayUiState(
     val calendarReadEnabled: Boolean = false,
     val hasCalendarReadPermission: Boolean = false,
     val festivalDecorationEnabled: Boolean = true,
+    val festivalAnimationEnabled: Boolean = true,
+    val festivalPreviewThemeId: String = "",
     val careCopyEnabled: Boolean = true
 )
 
@@ -175,6 +177,8 @@ class TodayViewModel(application: Application) : AndroidViewModel(application) {
                 calendarReadEnabled = settings.calendarReadEnabled,
                 hasCalendarReadPermission = calPack.hasPermission,
                 festivalDecorationEnabled = settings.festivalDecorationEnabled,
+                festivalAnimationEnabled = settings.festivalAnimationEnabled,
+                festivalPreviewThemeId = settings.festivalPreviewThemeId,
                 careCopyEnabled = settings.careCopyEnabled
             )
         }

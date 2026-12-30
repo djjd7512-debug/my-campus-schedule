@@ -487,3 +487,34 @@ gradle testDebugUnitTest --rerun-tasks --console=plain \
 
 1. **`RealExcelSampleVerificationTest`（3 项 SKIPPED）**：本机工作区与项目目录严格遵守隐私红线，未保存任何个人真实教务 `.xlsx` 样本文件（全盘工作区检索 0 个 `.xlsx`/`.xls` 文件），因此该 3 项外部样本测试在未传入 `-DoriginalExcelPath` / `-DmodifiedExcelPath` 时按 `Assume` 机制跳过；所有核心解析器路径已由合成 `.xlsx`/`.xls` 单测（`CcsutExcelParserTest` 4/4）与 JSON/Excel 归一化互操作测试完整覆盖。
 2. **⏳ 待真机实测 — 真实校园网/线上教务接口与原生短信登录**：开发阶段未向学校服务器发起任何未授权请求，V1.4.0 原生短信登录、V1.4.1 中国大陆纯无代理网络下的在线更新多源切换，以及 V1.5.0 真实多学期跨学年在线同步均需本人使用真机账号在真实网络环境下最终验收。
+
+
+---
+
+## 19. V1.5.1 稳定性修复、节日氛围与覆盖升级验收（已执行并通过）
+
+在独立开发分支 `feat/v1.5.1-stability-festival-about` 上基于最新 `master`（含真机验收文档提交 `be5ef33`、`1aeca03`）完成 V1.5.1 稳定性修复、节日氛围体验系统与设置页「关于应用」开发，升级至 `versionCode = 13` / `versionName = "1.5.1"`，Room 数据库保持 `version = 3` 非破坏性兼容，签名证书指纹保持历史一致（`47a5fe21543acd9e2800f0d0e89399ffca6ad8d752955c1bdb84b8d1f7da7311`）。
+
+### 19.1 自动化测试、覆盖安装与安全审计矩阵
+
+| 类别 | 检查项 | 结果 | 实测详情 |
+| --- | --- | --- | --- |
+| JVM 单元测试 | 实际教学周次级完整性检测（条数与最大周不变但中间周被截断） | **PASS** | `V151StabilityAndFestivalUnitTest` 验证 `SUSPECT_INCOMPLETE` 阻断自动破坏性删除并提示周次缺失 |
+| JVM 单元测试 | 系统日历写入/更新/删除失败准确上报 | **PASS** | 验证 `SystemCalendarManager.buildSyncReport()` 在任意写入/更新/删除失败时 `success = false` 且准确统计 `failedCount` |
+| JVM 单元测试 | 同时上课合并提醒 + 临近上课调课补发 + 去重防重发 | **PASS** | 验证同开课时刻 2 门冲突课程全部纳入 `simultaneousCourses`；验证开课前 10 分钟调入立即触发 `isNearClassCatchUp = true`；验证投递后携带 `dedupKey` 自动推进至下周不重发 |
+| JVM 单元测试 | WebView HTTPS/域白名单守卫 + `.xlsx` 路径穿越/ZIP 炸弹上限拦截 | **PASS** | 验证拦截 `http://` 降级、`javascript:`、`file://` 及非校内下载域；验证拦截 `../evil.xml` 路径穿越与超 300 条目 ZIP 炸弹 |
+| JVM 单元测试 | 全部 11 套节日/纪念日日期边界、国家公祭日与清明庄重优先、开关/省电/预览与排课独立性 | **PASS** | 完整覆盖元旦、除夕/春节、元宵、清明、端午、七夕、中秋、国庆、国家公祭日（12 月 13 日强制 `isSolemn=true, animate=false`）、冬至、平安夜/圣诞节（飘雪 `animate=true`）与普通日（`NONE`）；验证总开关、动效开关、省电模式、轻盈玻璃模式与全 11 项预览，且不改变 `ResolveWeekScheduleUseCase` 排课结果 |
+| JVM 单元测试 | V1.0–V1.5.0 全量回归 | **PASS (77 passed, 3 skipped, 0 failed)** | 71 项历史单测 + 6 项 V1.5.1 新增单测全部通过（0 失败）；3 项 `RealExcelSampleVerificationTest` 跳过原因同第 18.2 节（未留存个人真实 Excel） |
+| Android 15 模拟器仪器测试 | 拆分（1-16 → 单/双周）、合并（单/双周 → 1-16）与单双周变更保留 `ALL_WEEKS` 及 `SINGLE_WEEK` 补丁无幽灵周 | **PASS** | `V151StabilityAndFestivalInstrumentedTest` 在真实 Room SQLite 验证拆分后单周不出现双周幽灵课、第 4 周单周调课精准保留、双周继承全周修改、合并回 1-16 周全部保留、官方改为双周后单周准确消失且双周保留本地修改 |
+| Android 15 模拟器仪器测试 | DataStore 节日装饰、动效与预览主题持久化 | **PASS** | 验证 `festivalDecorationEnabled`、`festivalAnimationEnabled` 与 `festivalPreviewThemeId` 真实读写与恢复默认 |
+| Android 15 模拟器仪器测试 | Room v2 → v3 非破坏性迁移、多学期隔离及 V1.1.5–V1.5.0 全量历史回归 | **PASS (38/38)** | 36 项历史仪器测试 + 2 项 V1.5.1 新增仪器测试全部通过（0 失败，0 跳过） |
+| 同签名覆盖安装与深浅色启动 | **真实 V1.5.0 (`vc=12`) → V1.5.1 (`vc=13`) 模拟器覆盖安装 + 浅/深色切换** | **PASS** | `adb install -r` 同签名直接覆盖升级成功（`INSTALL_EXIT=0`），浅色/深色模式启动 `MainActivity` 正常，`UpgradeFatalCount=0` |
+| Release 构建与安全隐私审计 | `lintVitalRelease` + `assembleRelease` + `aapt2` / `apksigner` / 源码隐私审计 | **PASS** | `app-release.apk` **2,182,087 B（2.08 MB）**，SHA-256 `18cf17f3a5bd4b1a58a2cc7ab6e1db01898e0ef79acf34d1ea29aea03b9f5864`，签名指纹 `47a5fe21543acd9e2800f0d0e89399ffca6ad8d752955c1bdb84b8d1f7da7311`，`minSdk=26` / `targetSdk=35`，`HasOverlayPerm=False`，`GitPrivacyBadFiles=0`，`SourceSecretHits=0`，0 编译警告，0 LintVital 错误 |
+
+### 19.2 真机验收记录同步与待真机确认边界
+
+- **已于 2026-12-30 完成的 V1.5.0 真机验收（详见 `README.md`）**：项目作者已完成 V1.5.0 更新安装、本人账号登录同步、原生短信认证、无代理镜像更新及 V1.4.1 导航栏跟手拖动验收，另有一名同学完成新版登录与课表同步并正常展示。
+- **仍需真机进一步确认的范围（严禁将模拟器测试冒充真实线上测试）**：
+  1. V1.5.0 → V1.5.1 真机在线更新检测、镜像下载及同签名覆盖升级实测；
+  2. 真机深/浅色模式下节日效果预览（含圣诞飘雪、春节灯笼与国家公祭日局部黑白克制视觉）观感与帧率流畅度；
+  3. 真实跨学期教务同步、复杂官方拆并调课及极端冲突场景的线上真机表现。

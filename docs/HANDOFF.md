@@ -1,6 +1,6 @@
-# 「我的课表（MyCampusSchedule）」V1.5.0 开发交接文档（HANDOFF.md）
+# 「我的课表（MyCampusSchedule）」V1.5.1 开发交接文档（HANDOFF.md）
 
-> 本文档以截至 **V1.4.1（Commit `5f7e712`）** 的真实源码、Room Schema、测试结果与 GitHub 发布状态为唯一事实依据编写，供新对话直接接手 **V1.5.0** 及后续迭代。文档不含任何账号、密码、短信验证码、Cookie、Token、签名私钥或个人课表数据。
+> 本文档以截至 **V1.5.1（`versionCode = 13`）** 的真实源码、Room v3 Schema、测试结果、真机验收记录与 GitHub 发布状态为唯一事实依据编写，供后续版本迭代无缝接手。文档不含任何账号、密码、短信验证码、Cookie、Token、签名私钥或个人课表数据。
 
 ---
 
@@ -9,7 +9,7 @@
 | 项目属性 | 当前真实状态 |
 | --- | --- |
 | 应用名称 / 包名 | `我的课表` / `com.personal.campus.schedule`（Debug 变体后缀 `.debug`） |
-| 当前版本 | `versionName = "1.5.0"` / `versionCode = 12` |
+| 当前版本 | `versionName = "1.5.1"` / `versionCode = 13` |
 | SDK 配置 | `minSdk = 26`（Android 8.0）/ `targetSdk = 35` / `compileSdk = 35` |
 | 本地工程路径 | `C:\Users\faker\.gemini\antigravity\scratch\my-campus-schedule` |
 | GitHub 仓库 | `https://github.com/djjd7512-debug/my-campus-schedule`（公开仓库，用于无 Token 在线更新） |
@@ -379,3 +379,33 @@ Set-Location $proj
 
 - **待真机验收**：真实校园网/流量下 V1.4.0 原生短信登录、V1.4.1/V1.5.0 无代理在线更新、以及 V1.5.0 真实多学期线上同步闭环。
 - **留待后续版本（本版本未提前开发）**：跨周调课操作 UI、批量调课、快照撤销、调课通知、课程信息扩展及 ICS 日历导出。
+
+
+---
+
+## 12. V1.5.1 稳定性修复、节日氛围体验系统与发布记录
+
+> **当前版本**：`versionName = "1.5.1"` / `versionCode = 13`（Room 数据库保持 `v3`，完全非破坏性兼容 `MIGRATION_1_2` 与 `MIGRATION_2_3`）。
+> **签名证书**：沿用历史统一证书 SHA-256 `47a5fe21543acd9e2800f0d0e89399ffca6ad8d752955c1bdb84b8d1f7da7311`。
+> **V1.5.1 Release APK**：`my-campus-schedule-v1.5.1-release.apk`（`2,182,087` Bytes / `2.08 MB`，SHA-256 `18cf17f3a5bd4b1a58a2cc7ab6e1db01898e0ef79acf34d1ea29aea03b9f5864`）。
+
+### 12.1 已完成内容
+
+1. **课表稳定性与系统安全加固**：
+   - 修复排课拆分（1→N）、合并（N→1）与单双周变更时本地 `ALL_WEEKS` / `SINGLE_WEEK` 调课丢失、幽灵周或遮盖新官方周次的问题（`ScheduleRepository.kt`）；
+   - 新增实际教学周次级完整性检测（`ScheduleDiffEngine.kt`），并完成同步逻辑简化评估（详见 `docs/DEVELOPMENT.md` 第 16.1 节）；
+   - 修复 `SystemCalendarManager` 写入/更新/删除失败静默报成功的问题，并统一为日历同步、提醒调度与小组件刷新加互斥锁；
+   - 修复同时上课冲突课程提醒遗漏与临近上课调课提醒遗漏（`ReminderSchedulePlanner.kt`、`ReminderReceiver.kt`、`ReminderNotificationHelper.kt`）；
+   - 加固 WebView 来源与导航白名单守卫（`JwxtOnlineImportConfig.kt`、`JwxtSyncScreen.kt`）及 `.xlsx`/`.xls` ZIP 炸弹/路径穿越/XXE/行列安全上限（`XlsxWorkbookReader.kt`、`XlsWorkbookReader.kt`）。
+2. **原创本地轻量节日氛围系统**：
+   - 新增纯 Kotlin `FestivalAmbianceResolver.kt`（复用 `ChineseLunarCalendar` 与 `FestivalCatalog`，绝不影响排课或放假判断）与非交互式矢量 `FestivalAmbianceOverlay.kt`；
+   - 覆盖春节、元宵、端午、中秋、七夕、元旦、圣诞（轻柔飘雪/圣诞树/松枝/暖色灯串）、冬至、国庆 9 大节日及国家公祭日（12 月 13 日局部低饱和度黑白 + 庄重文案、绝不强制整应用变黑白）与清明等庄重纪念日；
+   - 完整深/浅色适配、离屏暂停动画、省电降级，设置页新增总开关、动效开关与节日效果预览。
+3. **设置页「关于应用」与开源入口**：
+   - 展示版本/Build、开源与隐私说明（无个人数据收集服务器，登录经学校官方系统完成），并直链源码仓库、Issues 与历史 Releases。
+
+### 12.2 测试结果与真机验收状态同步
+
+- **自动化验收**：JVM 单测 **77 passed / 0 failed / 3 skipped**（`RealExcelSampleVerificationTest` 无本机个人样本跳过）；Android 15 模拟器仪器测试 **38/38 passed**；`v1.5.0 → v1.5.1` 同签名覆盖安装及深浅色启动 **`UpgradeFatalCount=0`**；`lintVitalRelease` 0 错误；`GitPrivacyBadFiles=0`、`SourceSecretHits=0`、`HasOverlayPerm=False`。
+- **已保留的 2026-12-30 真机验收记录（`README.md` `be5ef33`/`1aeca03`）**：V1.5.0 更新安装、本人及另一名同学真机账号登录同步、原生短信认证、无代理镜像更新、V1.4.1 导航栏跟手拖动均已由真机验证通过。
+- **待真机验证事项**：V1.5.0 → V1.5.1 真机在线更新与覆盖升级、真机深/浅色节日氛围预览观感、多学期真实跨学期同步及复杂官方拆并调课实测。

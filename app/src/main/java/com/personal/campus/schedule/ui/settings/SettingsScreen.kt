@@ -34,13 +34,16 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Alarm
+import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.CalendarMonth
-import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.EventAvailable
 import androidx.compose.material.icons.rounded.FileUpload
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Remove
@@ -71,6 +74,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -82,9 +86,12 @@ import com.personal.campus.schedule.data.local.entity.TimeSlotEntity
 import com.personal.campus.schedule.data.update.UpdatePhase
 import com.personal.campus.schedule.data.update.UpdateRoutePreference
 import com.personal.campus.schedule.data.update.UpdateSourceRegistry
+import com.personal.campus.schedule.domain.calendar.FestivalAmbianceResolver
+import com.personal.campus.schedule.domain.calendar.FestivalThemeId
 import com.personal.campus.schedule.domain.model.GlassEffectMode
 import com.personal.campus.schedule.domain.model.ThemeMode
 import com.personal.campus.schedule.ui.FLOATING_NAV_CLEARANCE
+import com.personal.campus.schedule.ui.components.FestivalAmbianceHeaderStrip
 import com.personal.campus.schedule.ui.components.GlassSurfaceStyle
 import com.personal.campus.schedule.ui.components.LiquidGlassButton
 import com.personal.campus.schedule.ui.components.LiquidGlassChip
@@ -92,6 +99,7 @@ import com.personal.campus.schedule.ui.components.LiquidGlassDialog
 import com.personal.campus.schedule.ui.components.LiquidGlassDivider
 import com.personal.campus.schedule.ui.components.LiquidGlassSegmentedControl
 import com.personal.campus.schedule.ui.components.LiquidGlassSurface
+import com.personal.campus.schedule.ui.components.rememberIsPowerSaveMode
 import com.personal.campus.schedule.ui.theme.LocalLiquidGlassColors
 import com.personal.campus.schedule.ui.theme.LocalLiquidGlassConfig
 import com.personal.campus.schedule.util.DateTimeUtils
@@ -704,13 +712,6 @@ fun SettingsScreen(
                         checked = settings.careCopyEnabled,
                         onCheckedChange = { viewModel.setCareCopyEnabled(it) }
                     )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    SettingsGlassSwitchRow(
-                        title = "节日轻氛围装饰",
-                        subtitle = "节日期间在日程顶部展示轻微克制的视觉点缀",
-                        checked = settings.festivalDecorationEnabled,
-                        onCheckedChange = { viewModel.setFestivalDecorationEnabled(it) }
-                    )
 
                     LiquidGlassDivider(modifier = Modifier.padding(vertical = 10.dp))
 
@@ -875,6 +876,88 @@ fun SettingsScreen(
                     checked = settings.showNonCurrentWeek,
                     onCheckedChange = { viewModel.setShowNonCurrentWeek(it) }
                 )
+
+                Spacer(modifier = Modifier.height(14.dp))
+                LiquidGlassDivider()
+                Spacer(modifier = Modifier.height(10.dp))
+
+                Text(
+                    text = "节日氛围体验",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = glassColors.textPrimary
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                SettingsGlassSwitchRow(
+                    title = "节日轻氛围装饰",
+                    subtitle = "完全本地运行，复用农历与节气引擎，仅作轻量视觉点缀且不影响排课或放假判断",
+                    checked = settings.festivalDecorationEnabled,
+                    onCheckedChange = { viewModel.setFestivalDecorationEnabled(it) }
+                )
+                if (settings.festivalDecorationEnabled) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    SettingsGlassSwitchRow(
+                        title = "节日轻动效",
+                        subtitle = "圣诞飘雪、花灯星光等微动画；省电模式与庄重纪念日自动暂停",
+                        checked = settings.festivalAnimationEnabled,
+                        onCheckedChange = { viewModel.setFestivalAnimationEnabled(it) }
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(
+                        text = "节日效果预览（非节日期间可用于测试）",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = glassColors.textSecondary
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    @OptIn(ExperimentalLayoutApi::class)
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        LiquidGlassChip(
+                            text = "跟随日期",
+                            selected = settings.festivalPreviewThemeId.isBlank(),
+                            onClick = {
+                                viewModel.setFestivalPreviewThemeId("")
+                                feedbackBanner = "节日氛围已恢复为跟随实际日期"
+                            }
+                        )
+                        FestivalThemeId.previewableThemes.forEach { theme ->
+                            LiquidGlassChip(
+                                text = theme.label,
+                                selected = settings.festivalPreviewThemeId == theme.id,
+                                onClick = {
+                                    viewModel.setFestivalPreviewThemeId(theme.id)
+                                    feedbackBanner = "已切换节日预览：${theme.label}"
+                                }
+                            )
+                        }
+                    }
+                    val isPowerSave = rememberIsPowerSaveMode()
+                    val previewAmbiance = remember(
+                        settings.festivalDecorationEnabled,
+                        settings.festivalAnimationEnabled,
+                        settings.festivalPreviewThemeId,
+                        settings.glassEffectMode,
+                        isPowerSave
+                    ) {
+                        FestivalAmbianceResolver.resolve(
+                            date = LocalDate.now(),
+                            decorationEnabled = settings.festivalDecorationEnabled,
+                            animationEnabled = settings.festivalAnimationEnabled,
+                            previewThemeIdRaw = settings.festivalPreviewThemeId,
+                            isPowerSaveMode = isPowerSave,
+                            reducedGlassMode = settings.glassEffectMode == GlassEffectMode.REDUCED
+                        )
+                    }
+                    if (previewAmbiance.isActive) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        FestivalAmbianceHeaderStrip(
+                            ambiance = previewAmbiance,
+                            height = 46.dp
+                        )
+                    }
+                }
             }
 
             // 6. V1.2.1 / V1.4.1 Multi-Source GitHub Online Updates
@@ -1006,13 +1089,62 @@ fun SettingsScreen(
                 }
             }
 
-            // 7. About & Privacy
-            SettingsGlassGroup(title = "关于与隐私") {
+            // 7. About App & Open Source Entry
+            SettingsGlassGroup(title = "关于应用") {
                 SettingsGlassInfoRow("应用名称", "我的课表")
                 LiquidGlassDivider(modifier = Modifier.padding(vertical = 6.dp))
-                SettingsGlassInfoRow("当前版本", "v${BuildConfig.VERSION_NAME} · 智慧日程与关怀")
+                SettingsGlassInfoRow("当前版本", "v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})")
                 LiquidGlassDivider(modifier = Modifier.padding(vertical = 6.dp))
-                SettingsGlassInfoRow("数据安全", "全本地计算 · 无云端上传与广告统计")
+                Text(
+                    text = "开源与隐私说明",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = glassColors.textPrimary
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "本应用为完全开源的本地课表工具，不设任何个人数据收集服务器，不嵌入广告或第三方统计 SDK。课表同步的登录认证完全通过学校官方教务与统一身份认证系统完成，密码与个人数据仅保存在本机。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = glassColors.textSecondary
+                )
+                LiquidGlassDivider(modifier = Modifier.padding(vertical = 10.dp))
+                SettingsExternalLinkRow(
+                    icon = Icons.Rounded.Code,
+                    title = "源码仓库",
+                    subtitle = "github.com/djjd7512-debug/my-campus-schedule",
+                    onClick = {
+                        runCatching {
+                            context.startActivity(
+                                Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/djjd7512-debug/my-campus-schedule"))
+                            )
+                        }.onFailure { feedbackBanner = "未检测到可打开链接的浏览器" }
+                    }
+                )
+                LiquidGlassDivider(modifier = Modifier.padding(vertical = 6.dp))
+                SettingsExternalLinkRow(
+                    icon = Icons.Rounded.BugReport,
+                    title = "问题反馈",
+                    subtitle = "提交缺陷报告或功能建议（GitHub Issues）",
+                    onClick = {
+                        runCatching {
+                            context.startActivity(
+                                Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/djjd7512-debug/my-campus-schedule/issues"))
+                            )
+                        }.onFailure { feedbackBanner = "未检测到可打开链接的浏览器" }
+                    }
+                )
+                LiquidGlassDivider(modifier = Modifier.padding(vertical = 6.dp))
+                SettingsExternalLinkRow(
+                    icon = Icons.Rounded.History,
+                    title = "历史版本",
+                    subtitle = "查看版本更新日志与历史安装包（Releases）",
+                    onClick = {
+                        runCatching {
+                            context.startActivity(
+                                Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/djjd7512-debug/my-campus-schedule/releases"))
+                            )
+                        }.onFailure { feedbackBanner = "未检测到可打开链接的浏览器" }
+                    }
+                )
             }
 
             Spacer(
@@ -1715,6 +1847,51 @@ private fun SettingsGlassInfoRow(label: String, value: String) {
             fontWeight = FontWeight.Medium,
             color = glassColors.textPrimary,
             textAlign = TextAlign.End
+        )
+    }
+}
+
+@Composable
+private fun SettingsExternalLinkRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit
+) {
+    val glassColors = LocalLiquidGlassColors.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 6.dp, horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = title,
+            tint = glassColors.accent,
+            modifier = Modifier.size(20.dp)
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                color = glassColors.textPrimary
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = glassColors.textSecondary
+            )
+        }
+        Icon(
+            imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+            contentDescription = "打开链接",
+            tint = glassColors.textSecondary,
+            modifier = Modifier.size(16.dp)
         )
     }
 }

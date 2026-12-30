@@ -13,6 +13,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
@@ -26,6 +28,7 @@ object WidgetUpdateHelper {
     const val TAB_WEEK = "week"
 
     private val widgetScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val widgetRefreshMutex = Mutex()
 
     fun refreshAllWidgets(context: Context) {
         val appContext = context.applicationContext
@@ -34,9 +37,9 @@ object WidgetUpdateHelper {
         }
     }
 
-    suspend fun refreshAllWidgetsSuspend(context: Context) {
+    suspend fun refreshAllWidgetsSuspend(context: Context) = widgetRefreshMutex.withLock {
         val appContext = context.applicationContext
-        val manager = AppWidgetManager.getInstance(appContext) ?: return
+        val manager = AppWidgetManager.getInstance(appContext) ?: return@withLock
         val todayResult = loadTodaySchedule(appContext)
 
         val nextIds = manager.getAppWidgetIds(

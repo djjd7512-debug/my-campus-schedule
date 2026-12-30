@@ -560,6 +560,50 @@ object DataCompletenessEvaluator {
             }
         }
 
+        // 5. Actual teaching-week occurrence level completeness detection (catches partial-week truncation even when session count is unchanged!)
+        var significantWeekShrinkCount = 0
+        if (existingImportedSessions.isNotEmpty()) {
+            val existingTotalOccurrences = existingImportedSessions.sumOf { java.lang.Long.bitCount(it.weekMask) }
+            val incomingTotalOccurrences = preview.candidates.sumOf { java.lang.Long.bitCount(it.weekMask) }
+            if (existingTotalOccurrences >= 16 && incomingTotalOccurrences * 4 <= existingTotalOccurrences * 3) {
+                reasons.add(
+                    "总教学周课次由 $existingTotalOccurrences 次骤降至 $incomingTotalOccurrences 次（降幅超 25%），疑似接口仅返回部分周次"
+                )
+            }
+
+            // Check per-teaching-week coverage: a previously busy week (>= 3 classes) dropping to 0 classes
+            val maxWeekToCheck = maxOf(
+                existingImportedSessions.maxOfOrNull { WeekMaskUtils.maxWeekIn(it.weekMask) } ?: 0,
+                preview.candidates.maxOfOrNull { WeekMaskUtils.maxWeekIn(it.weekMask) } ?: 0
+            ).coerceAtMost(WeekMaskUtils.MAX_WEEK)
+            val wipedTeachingWeeks = ArrayList<Int>()
+            for (w in 1..maxWeekToCheck) {
+                val prevCount = existingImportedSessions.count { WeekMaskUtils.hasWeek(it.weekMask, w) }
+                if (prevCount >= 3) {
+                    val nextCount = preview.candidates.count { WeekMaskUtils.hasWeek(it.weekMask, w) }
+                    if (nextCount == 0) {
+                        wipedTeachingWeeks.add(w)
+                    }
+                }
+            }
+            if (wipedTeachingWeeks.isNotEmpty()) {
+                val label = wipedTeachingWeeks.take(4).joinToString("、")
+                reasons.add("第 $label 周原有较多课程但本次同步完全为空，疑似按周次截断")
+            }
+
+            // Check individual matched sessions losing >= 50% of their teaching weeks (at least 2 weeks lost)
+            for (upd in diff.updated) {
+                val oldCnt = java.lang.Long.bitCount(upd.existing.session.weekMask)
+                val newCnt = java.lang.Long.bitCount(upd.incoming.weekMask)
+                if (oldCnt >= 4 && newCnt < oldCnt && (oldCnt - newCnt) >= 2 && newCnt * 2 <= oldCnt) {
+                    significantWeekShrinkCount++
+                }
+            }
+            if (significantWeekShrinkCount >= 2) {
+                reasons.add("有 $significantWeekShrinkCount 条排课的教学周次缩减过半，疑似接口周次数据不完整")
+            }
+        }
+
         if (reasons.isNotEmpty()) {
             return DataCompletenessAssessment(
                 status = CompletenessStatus.SUSPECT_INCOMPLETE,
@@ -569,14 +613,21 @@ object DataCompletenessEvaluator {
             )
         }
 
-        // Even when only 1-2 sessions are missing and no structural anomaly fired, JWXT responses
+        // Even when only 1-2 sessions are missing or 1 session shrank >= 50% of its weeks, JWXT responses
         // do not include a server-side completeness proof: NEVER auto-delete without user confirmation.
-        if (existingImportedSessions.isNotEmpty() && diff.removedCount > 0) {
+        if (existingImportedSessions.isNotEmpty() && (diff.removedCount > 0 || significantWeekShrinkCount > 0)) {
+            val confirmReasons = ArrayList<String>()
+            if (diff.removedCount > 0) {
+                confirmReasons.add("本次同步缺少 ${diff.removedCount} 条原有已导入排课，由于无法仅凭数量确认完整性，需您核对后确认是否移除")
+            }
+            if (significantWeekShrinkCount > 0) {
+                confirmReasons.add("本次同步有 $significantWeekShrinkCount 条排课的教学周次大幅减少，请核对周次变更是否完整")
+            }
             return DataCompletenessAssessment(
                 status = CompletenessStatus.REQUIRES_REMOVAL_CONFIRMATION,
                 allowAutoDelete = false,
                 allowDestructiveDelete = true,
-                reasons = listOf("本次同步缺少 ${diff.removedCount} 条原有已导入排课，由于无法仅凭数量确认完整性，需您核对后确认是否移除")
+                reasons = confirmReasons
             )
         }
 

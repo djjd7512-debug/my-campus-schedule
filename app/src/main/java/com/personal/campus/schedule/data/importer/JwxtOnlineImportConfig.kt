@@ -66,6 +66,32 @@ object JwxtOnlineImportConfig {
         return url.trim().lowercase(Locale.ROOT).startsWith("https://")
     }
 
+    /**
+     * Validates WebView main-frame navigation URLs:
+     * - Strictly rejects dangerous schemes (`javascript:`, `file:`, `intent:`, `content:`, `data:`).
+     * - Strictly rejects cleartext `http://` downgrade on official school domains (`*.ccsut.cn`).
+     * - Allows `https://` navigation so official campus SSO, gateway, and third-party captcha/QR flows work cleanly.
+     */
+    fun isAllowedWebViewNavigationUrl(url: String?): Boolean {
+        if (url.isNullOrBlank()) return false
+        val trimmed = url.trim()
+        val lower = trimmed.lowercase(Locale.ROOT)
+        if (lower.startsWith("https://")) {
+            return extractDisplayHost(trimmed).isNotBlank()
+        }
+        // Reject cleartext http:// downgrade on official school hosts & reject all non-HTTPS schemes
+        return false
+    }
+
+    /**
+     * Validates URLs accepted for automatic Excel HTTP download fallback:
+     * must be HTTPS on an official school host (`*.ccsut.cn`).
+     */
+    fun isTrustedDownloadUrl(url: String?): Boolean {
+        if (!isHttpsUrl(url)) return false
+        return isOfficialSchoolHost(extractDisplayHost(url))
+    }
+
     fun isBlobUrl(url: String?): Boolean {
         if (url.isNullOrBlank()) return false
         return url.trim().lowercase(Locale.ROOT).startsWith("blob:")

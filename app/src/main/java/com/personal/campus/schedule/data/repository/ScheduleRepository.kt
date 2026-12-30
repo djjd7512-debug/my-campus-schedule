@@ -935,6 +935,16 @@ class ScheduleRepository(
                 if (conflictPolicy == ConflictResolutionPolicy.ACCEPT_OFFICIAL_OVERWRITE) {
                     dao.deleteOverridesForSession(upd.existing.session.id)
                 } else {
+                    // When official weekMask changes (e.g. full -> odd/even), clear stale weekMask in ALL_WEEKS override
+                    // if it simply echoed the previous official weekMask, so new official weeks are never overwritten/ghosted.
+                    if (upd.existing.session.weekMask != upd.incoming.weekMask) {
+                        for (ov in upd.existing.overrides) {
+                            if (ov.targetWeek == null) {
+                                normalizeAllWeekOverrideForWeekChange(ov, upd.existing.session.weekMask)
+                                    ?.let { dao.updateOverride(it) }
+                            }
+                        }
+                    }
                     preservedOverrides += upd.existing.overrides.size
                 }
             }
@@ -993,15 +1003,42 @@ class ScheduleRepository(
                 } else {
                     for (ov in sp.existing.overrides) {
                         val w = ov.targetWeek
-                        if (w != null && !WeekMaskUtils.hasWeek(sp.primaryIncoming.weekMask, w)) {
-                            val targetExtra = extraInsertedPairs.firstOrNull { (cand, _) ->
-                                WeekMaskUtils.hasWeek(cand.weekMask, w)
+                        if (w == null) {
+                            // ALL_WEEKS override: clear stale full weekMask so split parts retain their own official weeks,
+                            // AND clone the ALL_WEEKS override onto every extra split part so edits/notes aren't lost!
+                            val normalized = normalizeAllWeekOverrideForWeekChange(ov, sp.existing.session.weekMask) ?: ov
+                            if (normalized != ov) {
+                                dao.updateOverride(normalized)
                             }
-                            if (targetExtra != null) {
-                                dao.updateOverride(ov.copy(targetSessionId = targetExtra.second))
+                            val payloadForExtras = if (normalized.operation == OverrideOperation.MODIFY) {
+                                OverridePayload.fromJson(normalized.updatedData).copy(weekMask = null).toJson()
+                            } else {
+                                normalized.updatedData
                             }
+                            for ((_, extraSessionId) in extraInsertedPairs) {
+                                dao.insertOverride(
+                                    CourseOverrideEntity(
+                                        id = 0L,
+                                        targetSessionId = extraSessionId,
+                                        targetWeek = null,
+                                        operation = normalized.operation,
+                                        updatedData = payloadForExtras,
+                                        updatedAt = normalized.updatedAt
+                                    )
+                                )
+                            }
+                            preservedOverrides++
+                        } else {
+                            if (!WeekMaskUtils.hasWeek(sp.primaryIncoming.weekMask, w)) {
+                                val targetExtra = extraInsertedPairs.firstOrNull { (cand, _) ->
+                                    WeekMaskUtils.hasWeek(cand.weekMask, w)
+                                }
+                                if (targetExtra != null) {
+                                    dao.updateOverride(ov.copy(targetSessionId = targetExtra.second))
+                                }
+                            }
+                            preservedOverrides++
                         }
-                        preservedOverrides++
                     }
                 }
             }
@@ -1035,12 +1072,28 @@ class ScheduleRepository(
                     removed++
                 }
             } else {
+                var primaryHasAllWeekOverride = false
+                for (ov in mg.primaryExisting.overrides) {
+                    if (ov.targetWeek == null) {
+                        primaryHasAllWeekOverride = true
+                        // Clear stale partial weekMask so merged weeks aren't hidden!
+                        normalizeAllWeekOverrideForWeekChange(ov, mg.primaryExisting.session.weekMask)
+                            ?.let { dao.updateOverride(it) }
+                    }
+                }
                 preservedOverrides += mg.primaryExisting.overrides.size
                 val existingWeeks = mg.primaryExisting.overrides.mapNotNull { it.targetWeek }.toMutableSet()
                 for (sec in mg.mergedOutExisting) {
                     for (ov in sec.overrides) {
                         val w = ov.targetWeek
-                        if (w != null && w !in existingWeeks) {
+                        if (w == null) {
+                            if (!primaryHasAllWeekOverride) {
+                                val normalized = normalizeAllWeekOverrideForWeekChange(ov, sec.session.weekMask) ?: ov
+                                dao.updateOverride(normalized.copy(targetSessionId = mg.primaryExisting.session.id))
+                                primaryHasAllWeekOverride = true
+                                preservedOverrides++
+                            }
+                        } else if (w !in existingWeeks) {
                             dao.updateOverride(ov.copy(targetSessionId = mg.primaryExisting.session.id))
                             existingWeeks.add(w)
                             preservedOverrides++
@@ -1198,6 +1251,25 @@ class ScheduleRepository(
                 courseByNameTeacher[nameKey to teacherKey] = it
             }
         }
+    }
+
+    /**
+     * When an ALL_WEEKS MODIFY override stored the old official [oldOfficialWeekMask] solely because
+     * the editor form submitted all fields (e.g. user only changed location/note/color), clears
+     * `weekMask` to `null` so official week changes (odd/even, split, merge) take effect cleanly
+     * without duplicating or hiding weeks.
+     */
+    private fun normalizeAllWeekOverrideForWeekChange(
+        ov: CourseOverrideEntity,
+        oldOfficialWeekMask: Long
+    ): CourseOverrideEntity? {
+        if (ov.targetWeek != null || ov.operation != OverrideOperation.MODIFY) return null
+        val payload = OverridePayload.fromJson(ov.updatedData)
+        if (payload.weekMask == null) return null
+        if (payload.weekMask == oldOfficialWeekMask) {
+            return ov.copy(updatedData = payload.copy(weekMask = null).toJson())
+        }
+        return null
     }
 
     private suspend fun buildExistingSemanticKeys(semesterId: Long): Set<String> {

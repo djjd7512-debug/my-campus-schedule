@@ -18,7 +18,11 @@ data class PlannedPreClassAlarm(
     val date: LocalDate,
     val course: TodayCourseItem,
     val triggerEpochMillis: Long,
-    val dedupKey: String
+    val dedupKey: String,
+    /** All simultaneous courses sharing the same start time so none are missed! */
+    val simultaneousCourses: List<TodayCourseItem> = listOf(course),
+    /** True when a class was added/rescheduled inside the lead window before it starts. */
+    val isNearClassCatchUp: Boolean = false
 )
 
 data class PlannedPersonalEventAlarm(
@@ -72,8 +76,12 @@ object ReminderSchedulePlanner {
     }
 
     /**
-     * Finds the earliest upcoming pre-class reminder trigger within the next [lookaheadDays] days,
-     * fully honoring single/double weeks, discontinuous weeks, single-week overrides, and deletions.
+     * Finds the earliest upcoming pre-class reminder trigger within the next [lookaheadDays] days:
+     * - Fully honors single/double weeks, discontinuous weeks, single-week overrides, and deletions.
+     * - Groups simultaneous/conflicting courses starting at the same time into [PlannedPreClassAlarm.simultaneousCourses]
+     *   so neither class is silently skipped.
+     * - Detects classes rescheduled/added inside the lead-time window before class start (as long as not
+     *   already delivered via [lastDeliveredDedupKey]) and schedules a near-class catch-up alarm.
      */
     fun findNextPreClassAlarm(
         semester: SemesterEntity,
@@ -85,7 +93,8 @@ object ReminderSchedulePlanner {
         nowDateTime: LocalDateTime,
         zoneId: ZoneId = ZoneId.systemDefault(),
         lookaheadDays: Int = 14,
-        resolveTodayUseCase: ResolveTodayScheduleUseCase = ResolveTodayScheduleUseCase()
+        resolveTodayUseCase: ResolveTodayScheduleUseCase = ResolveTodayScheduleUseCase(),
+        lastDeliveredDedupKey: String? = null
     ): PlannedPreClassAlarm? {
         val safeLead = leadMinutes.coerceIn(1, 120)
         val nowMs = nowDateTime.atZone(zoneId).toInstant().toEpochMilli()
@@ -102,16 +111,38 @@ object ReminderSchedulePlanner {
                 today = date,
                 now = LocalTime.MIN
             )
-            for (course in res.items) {
-                val classStartMs = date.atTime(course.startTime).atZone(zoneId).toInstant().toEpochMilli()
-                val triggerMs = classStartMs - safeLead * 60_000L
-                if (triggerMs > nowMs + 5_000L) {
-                    val key = "pre:${date}:${course.item.sessionId}:${course.item.startSection}:$triggerMs"
+            if (res.items.isEmpty()) continue
+
+            // Group simultaneous courses by startTime so conflicting classes at the exact same slot
+            // are delivered together rather than silently skipping the second course.
+            val groupedByStart = res.items.groupBy { it.startTime }.toSortedMap()
+            for ((startTime, group) in groupedByStart) {
+                val classStartMs = date.atTime(startTime).atZone(zoneId).toInstant().toEpochMilli()
+                val scheduledTriggerMs = classStartMs - safeLead * 60_000L
+                val sessionIdsPart = group.map { it.item.sessionId }.sorted().joinToString("+")
+                val stableDedupKey = "pre:$date:$startTime:$sessionIdsPart"
+
+                if (scheduledTriggerMs > nowMs + 5_000L) {
                     return PlannedPreClassAlarm(
                         date = date,
-                        course = course,
-                        triggerEpochMillis = triggerMs,
-                        dedupKey = key
+                        course = group.first(),
+                        triggerEpochMillis = scheduledTriggerMs,
+                        dedupKey = stableDedupKey,
+                        simultaneousCourses = group,
+                        isNearClassCatchUp = false
+                    )
+                }
+
+                // Near-class reschedule catch-up: class hasn't started yet (> 60s remaining), we are inside
+                // the lead window, and this exact group has not been delivered yet!
+                if (classStartMs > nowMs + 60_000L && stableDedupKey != lastDeliveredDedupKey) {
+                    return PlannedPreClassAlarm(
+                        date = date,
+                        course = group.first(),
+                        triggerEpochMillis = nowMs + 6_000L,
+                        dedupKey = stableDedupKey,
+                        simultaneousCourses = group,
+                        isNearClassCatchUp = true
                     )
                 }
             }

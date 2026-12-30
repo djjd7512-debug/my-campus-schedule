@@ -44,6 +44,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -56,22 +57,27 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.personal.campus.schedule.domain.calendar.FestivalAmbianceResolver
 import com.personal.campus.schedule.domain.calendar.FestivalCategory
 import com.personal.campus.schedule.domain.calendar.FestivalItem
 import com.personal.campus.schedule.domain.model.CourseTimeStatus
+import com.personal.campus.schedule.domain.model.GlassEffectMode
 import com.personal.campus.schedule.domain.model.TodayCourseItem
 import com.personal.campus.schedule.domain.usecase.AgendaConflict
 import com.personal.campus.schedule.domain.usecase.ResolvedPersonalEvent
 import com.personal.campus.schedule.domain.usecase.SemesterTimeState
 import com.personal.campus.schedule.domain.usecase.UnifiedAgendaEntry
 import com.personal.campus.schedule.ui.FLOATING_NAV_CLEARANCE
+import com.personal.campus.schedule.ui.components.FestivalAmbianceHeaderStrip
 import com.personal.campus.schedule.ui.components.GlassSurfaceStyle
 import com.personal.campus.schedule.ui.components.LiquidGlassBadge
 import com.personal.campus.schedule.ui.components.LiquidGlassButton
 import com.personal.campus.schedule.ui.components.LiquidGlassChip
 import com.personal.campus.schedule.ui.components.LiquidGlassCircleButton
 import com.personal.campus.schedule.ui.components.LiquidGlassSurface
+import com.personal.campus.schedule.ui.components.rememberIsPowerSaveMode
 import com.personal.campus.schedule.ui.theme.LocalLiquidGlassColors
+import com.personal.campus.schedule.ui.theme.LocalLiquidGlassConfig
 import com.personal.campus.schedule.ui.theme.courseSwatchFor
 import com.personal.campus.schedule.util.DateTimeUtils
 import java.time.LocalDate
@@ -86,6 +92,28 @@ fun TodayScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val glassColors = LocalLiquidGlassColors.current
+    val glassConfig = LocalLiquidGlassConfig.current
+    val isPowerSave = rememberIsPowerSaveMode()
+
+    val festivalAmbiance = remember(
+        state.date,
+        state.festivals,
+        state.festivalDecorationEnabled,
+        state.festivalAnimationEnabled,
+        state.festivalPreviewThemeId,
+        isPowerSave,
+        glassConfig.mode
+    ) {
+        FestivalAmbianceResolver.resolve(
+            date = state.date,
+            decorationEnabled = state.festivalDecorationEnabled,
+            animationEnabled = state.festivalAnimationEnabled,
+            previewThemeIdRaw = state.festivalPreviewThemeId,
+            isPowerSaveMode = isPowerSave,
+            reducedGlassMode = glassConfig.mode == GlassEffectMode.REDUCED,
+            resolvedFestivals = state.festivals
+        )
+    }
 
     LaunchedEffect(Unit) {
         viewModel.refreshCalendar()
@@ -165,6 +193,16 @@ fun TodayScreen(
                     tint = glassColors.accent
                 )
             }
+        }
+
+        if (festivalAmbiance.isActive) {
+            FestivalAmbianceHeaderStrip(
+                ambiance = festivalAmbiance,
+                height = 46.dp,
+                modifier = Modifier
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 8.dp)
+            )
         }
 
         // Date Switcher Capsule Row (Prev / Today / Tomorrow / Pick Date / Next)

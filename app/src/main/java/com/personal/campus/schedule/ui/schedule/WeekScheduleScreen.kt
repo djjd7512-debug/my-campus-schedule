@@ -76,10 +76,13 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.personal.campus.schedule.data.local.entity.SemesterEntity
 import com.personal.campus.schedule.data.local.entity.SessionSource
 import com.personal.campus.schedule.data.local.entity.TimeSlotEntity
+import com.personal.campus.schedule.domain.calendar.FestivalAmbianceResolver
 import com.personal.campus.schedule.domain.model.EditScope
+import com.personal.campus.schedule.domain.model.GlassEffectMode
 import com.personal.campus.schedule.domain.model.ScheduledCourseItem
 import com.personal.campus.schedule.domain.usecase.SemesterTimeState
 import com.personal.campus.schedule.ui.FLOATING_NAV_CLEARANCE
+import com.personal.campus.schedule.ui.components.FestivalAmbianceHeaderStrip
 import com.personal.campus.schedule.ui.components.GlassSurfaceStyle
 import com.personal.campus.schedule.ui.components.LiquidGlassBadge
 import com.personal.campus.schedule.ui.components.LiquidGlassButton
@@ -87,9 +90,11 @@ import com.personal.campus.schedule.ui.components.LiquidGlassChip
 import com.personal.campus.schedule.ui.components.LiquidGlassDialog
 import com.personal.campus.schedule.ui.components.LiquidGlassDivider
 import com.personal.campus.schedule.ui.components.LiquidGlassSurface
+import com.personal.campus.schedule.ui.components.rememberIsPowerSaveMode
 import com.personal.campus.schedule.ui.editor.CourseEditorSheet
 import com.personal.campus.schedule.ui.theme.LocalIsDarkTheme
 import com.personal.campus.schedule.ui.theme.LocalLiquidGlassColors
+import com.personal.campus.schedule.ui.theme.LocalLiquidGlassConfig
 import com.personal.campus.schedule.ui.theme.courseSwatchFor
 import com.personal.campus.schedule.util.DateTimeUtils
 import com.personal.campus.schedule.util.WeekMaskUtils
@@ -111,6 +116,25 @@ fun WeekScheduleScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val isDark = LocalIsDarkTheme.current
     val glassColors = LocalLiquidGlassColors.current
+    val glassConfig = LocalLiquidGlassConfig.current
+    val isPowerSave = rememberIsPowerSaveMode()
+    val festivalAmbiance = remember(
+        state.today,
+        state.festivalDecorationEnabled,
+        state.festivalAnimationEnabled,
+        state.festivalPreviewThemeId,
+        isPowerSave,
+        glassConfig.mode
+    ) {
+        FestivalAmbianceResolver.resolve(
+            date = state.today,
+            decorationEnabled = state.festivalDecorationEnabled,
+            animationEnabled = state.festivalAnimationEnabled,
+            previewThemeIdRaw = state.festivalPreviewThemeId,
+            isPowerSaveMode = isPowerSave,
+            reducedGlassMode = glassConfig.mode == GlassEffectMode.REDUCED
+        )
+    }
 
     var showWeekPicker by remember { mutableStateOf(false) }
     var showSemesterPicker by remember { mutableStateOf(false) }
@@ -161,6 +185,15 @@ fun WeekScheduleScreen(
                 )
             }
         )
+
+        // Subtle non-obstructive festival ambiance strip (never alters schedule or blocks interactions)
+        if (festivalAmbiance.isActive) {
+            FestivalAmbianceHeaderStrip(
+                ambiance = festivalAmbiance,
+                height = 42.dp,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 3.dp)
+            )
+        }
 
         // Subtle Liquid Glass banner when browsing a historical / non-reminder semester
         if (state.isViewingNonReminderSemester && semester != null) {

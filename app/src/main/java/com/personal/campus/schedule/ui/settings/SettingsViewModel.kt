@@ -384,6 +384,14 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch { preferences.setFestivalDecorationEnabled(enabled) }
     }
 
+    fun setFestivalAnimationEnabled(enabled: Boolean) {
+        viewModelScope.launch { preferences.setFestivalAnimationEnabled(enabled) }
+    }
+
+    fun setFestivalPreviewThemeId(themeId: String) {
+        viewModelScope.launch { preferences.setFestivalPreviewThemeId(themeId) }
+    }
+
     fun setQuietHoursEnabled(enabled: Boolean) {
         viewModelScope.launch { preferences.setQuietHoursEnabled(enabled) }
     }

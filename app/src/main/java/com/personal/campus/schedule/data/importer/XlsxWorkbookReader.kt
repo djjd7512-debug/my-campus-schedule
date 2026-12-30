@@ -6,26 +6,50 @@ import org.w3c.dom.Node
 import java.io.ByteArrayInputStream
 import java.io.InputStream
 import java.util.zip.ZipInputStream
+import javax.xml.XMLConstants
 import javax.xml.parsers.DocumentBuilderFactory
 
 /**
  * Lightweight pure-Kotlin OOXML (.xlsx) reader.
  * Uses only standard JDK ZIP + XML DOM APIs (Android API 26+ & JVM compatible, zero extra APK bloat).
  * Supports sharedStrings (plain & rich text), inlineStr, str, numeric cells, and mergeCells.
+ * Enforces strict ZIP-bomb, path-traversal, XXE, and sheet/row/cell resource caps.
  */
 object XlsxWorkbookReader {
 
-    private const val MAX_ENTRY_BYTES = 20 * 1024 * 1024 // 20 MB safety guard
+    internal const val MAX_ENTRY_BYTES = 12 * 1024 * 1024 // 12 MB per XML entry
+    internal const val MAX_TOTAL_UNCOMPRESSED_BYTES = 24 * 1024 * 1024 // 24 MB total across entries
+    internal const val MAX_ZIP_ENTRIES = 300
+    internal const val MAX_SHEETS = 20
+    internal const val MAX_ROWS = 2_000
+    internal const val MAX_COLS = 100
+    internal const val MAX_CELLS_PER_SHEET = 30_000
 
     fun read(inputStream: InputStream): SpreadsheetWorkbook {
         val entries = HashMap<String, ByteArray>()
+        var totalUncompressedBytes = 0
+        var entryCount = 0
         ZipInputStream(inputStream).use { zis ->
             while (true) {
                 val entry = zis.nextEntry ?: break
+                entryCount++
+                if (entryCount > MAX_ZIP_ENTRIES) {
+                    throw IllegalArgumentException("Excel 压缩包条目数超出安全限制（上限 $MAX_ZIP_ENTRIES）")
+                }
+                val rawName = entry.name.orEmpty()
+                if (rawName.contains("..") || rawName.contains('\\')) {
+                    throw IllegalArgumentException("Excel 压缩包包含非法路径条目，已拒绝解析")
+                }
                 if (!entry.isDirectory) {
-                    val normalizedName = entry.name.trimStart('/')
+                    val normalizedName = rawName.trimStart('/')
                     if (normalizedName.endsWith(".xml") || normalizedName.endsWith(".rels")) {
-                        val bytes = zis.readBytesLimited(MAX_ENTRY_BYTES)
+                        val remainingBudget = (MAX_TOTAL_UNCOMPRESSED_BYTES - totalUncompressedBytes)
+                            .coerceAtMost(MAX_ENTRY_BYTES)
+                        if (remainingBudget <= 0) {
+                            throw IllegalArgumentException("Excel 解压总体积超出安全限制（上限 24MB）")
+                        }
+                        val bytes = zis.readBytesLimited(remainingBudget)
+                        totalUncompressedBytes += bytes.size
                         entries[normalizedName] = bytes
                     }
                 }
@@ -51,7 +75,7 @@ object XlsxWorkbookReader {
 
         val sheets = ArrayList<SpreadsheetSheet>()
         if (sheetDescriptors.isNotEmpty()) {
-            for ((sheetName, path) in sheetDescriptors) {
+            for ((sheetName, path) in sheetDescriptors.take(MAX_SHEETS)) {
                 val xmlBytes = entries[path] ?: entries["xl/$path"] ?: continue
                 sheets.add(parseWorksheet(sheetName, xmlBytes, sharedStrings))
             }
@@ -60,6 +84,7 @@ object XlsxWorkbookReader {
             entries.keys
                 .filter { it.startsWith("xl/worksheets/sheet") && it.endsWith(".xml") }
                 .sorted()
+                .take(MAX_SHEETS)
                 .forEachIndexed { idx, key ->
                     val xmlBytes = entries[key] ?: return@forEachIndexed
                     sheets.add(parseWorksheet("Sheet${idx + 1}", xmlBytes, sharedStrings))
@@ -91,6 +116,8 @@ object XlsxWorkbookReader {
     private fun parseXml(bytes: ByteArray): Document {
         val factory = DocumentBuilderFactory.newInstance().apply {
             isNamespaceAware = false
+            isExpandEntityReferences = false
+            runCatching { setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true) }
             runCatching { setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }
             runCatching { setFeature("http://xml.org/sax/features/external-general-entities", false) }
             runCatching { setFeature("http://xml.org/sax/features/external-parameter-entities", false) }
@@ -153,9 +180,13 @@ object XlsxWorkbookReader {
         var maxCol = -1
 
         val rowNodes = doc.getElementsByTagName("row")
+        if (rowNodes.length > MAX_ROWS) {
+            throw IllegalArgumentException("Excel 工作表行数超出安全限制（上限 $MAX_ROWS 行）")
+        }
         for (rIdx in 0 until rowNodes.length) {
             val rowEl = rowNodes.item(rIdx) as? Element ?: continue
             val explicitRow = rowEl.getAttribute("r").toIntOrNull()?.minus(1) ?: rIdx
+            if (explicitRow < 0 || explicitRow >= MAX_ROWS) continue
             var fallbackCol = 0
 
             val children = rowEl.childNodes
@@ -170,9 +201,13 @@ object XlsxWorkbookReader {
                 val row = coord.first
                 val col = coord.second
                 fallbackCol = col + 1
+                if (row < 0 || row >= MAX_ROWS || col < 0 || col >= MAX_COLS) continue
 
                 val value = extractCellValue(cellEl, sharedStrings)
                 if (value.isNotEmpty()) {
+                    if (cells.size >= MAX_CELLS_PER_SHEET) {
+                        throw IllegalArgumentException("Excel 单元格数量超出安全限制（上限 $MAX_CELLS_PER_SHEET）")
+                    }
                     cells[row to col] = value
                 }
                 if (row > maxRow) maxRow = row
