@@ -202,6 +202,9 @@ object ReminderNotificationHelper {
         nm.createNotificationChannels(channels)
     }
 
+    fun getLastDeliveredKey(context: Context, dedupSlot: String): String? =
+        context.getSharedPreferences(PREF_DEDUP, Context.MODE_PRIVATE).getString(dedupSlot, null)
+
     fun hasNotificationPermission(context: Context): Boolean {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=

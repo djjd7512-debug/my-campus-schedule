@@ -287,3 +287,44 @@ V1.5.0 升级至 `versionCode = 12` / `versionName = "1.5.0"`，将 Room 数据�
 - **Room v2 → v3 增量列**：`semesters` 表新增 `semesterCode`（官方规范学期码，加索引）、`userCustomizedStartDate`、`userCustomizedTimeSlots`（按学期独立的自定义保护标记）与 `isCurrentForReminder`（明确区分「当前正在浏览的学期 `isActive`」与「实际驱动今日日程/桌面小组件/课前与明日提醒/系统日历自动同步的学期 `isCurrentForReminder`」）；
 - **官方学期优先与零混入**：`JwxtApiSyncScripts.buildL1JsonSyncScript()` 默认不携带由本机月份猜测的 `?xnxq=` 参数，优先读取教务服务端当前官方 `xnxq`；导入/同步时优先按 `semesterCode` 路由至对应学期，遇到新学期时在单事务内新建独立 `SemesterEntity`（含空新学期支持），绝不覆盖、重命名或混入旧学期；
 - **跨模块安全联动**：切换浏览历史学期时，周课表展示非当前提醒学期提示栏并支持一键返回；今日日程、桌面小组件、提醒调度/接收器与系统日历自动同步均读取 `currentReminderSemester`，历史学期过期课程零提醒，日历映射按 `semesterId` 独立增量同步不误删历史事件。
+
+
+---
+
+## 16. V1.5.1 稳定性修复、节日氛围系统与关于应用入口
+
+V1.5.1 升级至 `versionCode = 13` / `versionName = "1.5.1"`，Room 数据库保持 `version = 3`（零破坏性迁移，完全兼容 V1.4.1 `MIGRATION_2_3` 与 V1.5.0 库文件），签名证书沿用历史统一指纹（`47a5fe21543acd9e2800f0d0e89399ffca6ad8d752955c1bdb84b8d1f7da7311`）。
+
+### 16.1 拆分/合并/单双周调课保护与实际教学周次级完整性检测
+
+1. **修复 `ALL_WEEKS` / `SINGLE_WEEK` 补丁在周次演变中的丢失与幽灵周问题（`ScheduleRepository.kt`）**：
+   - 根因：V1.5.0 中编辑「全部周次」时 `OverridePayload.weekMask` 写入了当时的官方周次掩码；当官方随后执行拆分（`1-16周` → `1-15单` + `2-16双`）、合并或单双周切换时，旧补丁上的 `weekMask` 会覆盖更新后的 `session.weekMask`，造成幽灵重复课或被锁死在旧周次；且拆分新增的子排课未继承 `ALL_WEEKS` 修改；
+   - 修复：新增 `normalizeAllWeekOverrideForWeekChange()`，当检测到 `ALL_WEEKS` `MODIFY` 补丁中的 `weekMask` 仅是旧官方掩码的回显（并非用户主动修改）时，自动将其置空（`weekMask = null`）以跟随最新官方周次；在 `SPLIT` 时将 `ALL_WEEKS` 补丁克隆至所有新增子排课并按周次精准路由 `SINGLE_WEEK` 补丁；在 `MERGED` 时汇总迁移并保留原有 `ALL_WEEKS` 与 `SINGLE_WEEK` 补丁。
+2. **实际教学周次级数据完整性检测（`ScheduleDiffEngine.kt`）**：
+   - 在既有条数、课程覆盖率、星期完整性与最大周次检测之上，`DataCompletenessEvaluator.evaluate()` 新增三项周次频次维度：全学期实际授课总人次骤降 `>= 25%`（且减少 `>= 4` 次）、任一原有 `>= 3` 门课的繁忙教学周被清空至 `0` 节、以及单条已匹配排课丢失 `>= 50%`（且 `>= 4` 周）的教学周次——命中即标记 `SUSPECT_INCOMPLETE` 并禁止自动破坏性删除。
+3. **同步逻辑简化可行性评估**：
+   - 经逐项评估，**不能退回简单的「清空导入排课再全量重建」**：Room 外键 `course_overrides -> course_sessions (ON DELETE CASCADE)` 与 `calendar_event_mappings` 强依赖稳定 `sessionId`，全量删除会直接导致调课级联丢失、系统日历事件全量震荡及重复提醒。
+   - 简化取舍原则：**以数据正确性与状态可推理性为绝对优先，不为减少少量写盘而增加复杂状态机**。保留清晰的三阶段 `ScheduleDiffEngine`（精确匹配 → 同槽更新/拆分/合并 → 唯一时间调整），同时通过 `normalizeAllWeekOverrideForWeekChange()` 消除补丁与官方周次耦合的隐性复杂度，使拆分/合并/单双周规则确定、可读且全覆盖单测与 SQLite 仪器测试。
+
+### 16.2 系统日历准确报障、提醒补全与安全/并发加固
+
+- **系统日历失败上报与并发保护（`SystemCalendarManager.kt`）**：新增 `calendarSyncMutex` 串行化同步；`CalendarSyncReport` 新增 `failedCount` 与纯 Kotlin `buildSyncReport()`；删除/更新/插入任一操作失败时累加失败计数且 `success = false`，删除失败时保留本地映射条目以便后续重试，杜绝失败静默报成功。
+- **同时上课与临近上课调课提醒（`ReminderSchedulePlanner.kt`、`ReminderReceiver.kt`、`ReminderScheduler.kt`、`ReminderNotificationHelper.kt`）**：
+  - `PlannedPreClassAlarm` 新增 `simultaneousCourses` 与 `isNearClassCatchUp`，同一开课时刻的冲突课程合并聚合在同一条课前提醒中，不再只提醒第一门而遗漏其余课程；
+  - 课程若在提前提醒窗口内被临时调入（且距离开课 `> 60` 秒、对应 `dedupKey` 尚未投递），规划器立即安排补发闹钟；
+  - `ReminderScheduler` 与 `WidgetUpdateHelper` 统一使用共享 `CoroutineScope` + `Mutex`（`rescheduleMutex` / `widgetRefreshMutex`），防止并发写盘或广播重入导致调度错乱。
+- **WebView 来源校验与 Excel 安全上限（`JwxtOnlineImportConfig.kt`、`JwxtSyncScreen.kt`、`XlsxWorkbookReader.kt`、`XlsWorkbookReader.kt`）**：
+  - 新增 `isAllowedWebViewNavigationUrl()`（仅放行校内可信域 HTTPS，拦截 `http://` 降级与 `javascript:`/`file:` 等危险 scheme）与 `isTrustedDownloadUrl()`，并在全部 JS Bridge 回调入口统一强制来源校验；
+  - `.xlsx` 解析强制限制单条目 `12 MB`、总解压 `24 MB`、`<= 300` 条目、拦截 `..`/`\` 路径穿越、开启 `XMLConstants.FEATURE_SECURE_PROCESSING` 且禁用实体展开、限制 `20` 工作表 / `2000` 行 / `100` 列 / `30,000` 单元格；`.xls` 限制单文件 `15 MB` 与同等行列上限。
+
+### 16.3 原创本地轻量节日氛围系统（`FestivalAmbianceResolver.kt`、`FestivalAmbianceOverlay.kt`）
+
+- **复用引擎、纯本地、零干扰**：完全复用 `ChineseLunarCalendar` 与 `FestivalCatalog`，不重复编写农历/节气算法，不发起网络请求或引入第三方库，且与 `ResolveWeekScheduleUseCase` / `ResolveTodayScheduleUseCase` / `FestivalCatalog` 假期判定彻底隔离，**绝不改变实际排课、调课或放假判断**。
+- **11 套原创轻量主题与庄重纪念日优先策略**：
+  - 欢庆/传统主题：春节（红灯笼/梅花/金点）、元宵（花灯/汤圆）、端午（粽叶/小粽子）、中秋（圆月/玉兔/桂花）、七夕（星空/鹊桥）、元旦（星光/新年元素）、圣诞节（轻柔动态飘雪/小圣诞树/松枝/暖色灯串）、冬至（暖色/汤圆饺子）、国庆节（简洁庄重红金）；
+  - **国家公祭日（12 月 13 日）**：最高优先级匹配，仅在顶部轻量氛围条应用**局部低饱和度黑白配色与庄重纪念文案**，自动关闭庆祝性动画与欢快问候，**绝不强制整应用灰度化**，完整保持课程色彩与文字可读性；清明节等庄重纪念日同样强制静态克制。
+- **视觉、性能与可控性**：以非交互式矢量 `Canvas` 融入周课表与今日日程顶部（42–46dp，绝不遮挡课程卡片或拦截底部导航栏手势）；完整适配深/浅色模式；监听 `Lifecycle.State.RESUMED` 离屏自动暂停动画，检测 `PowerManager.isPowerSaveMode` 与轻盈省电玻璃模式自动关闭动画；设置页「外观与液态玻璃」提供「节日轻氛围装饰」总开关、「节日轻动效」开关及「节日效果预览」选择器（DataStore 持久化 `festivalAnimationEnabled` 与 `festivalPreviewThemeId`）。
+
+### 16.4 设置页「关于应用」与开源入口（`SettingsScreen.kt`）
+
+- 将原「关于与隐私」升级为「关于应用」，展示应用名、当前 `versionName` 与 `versionCode`、清晰透明的开源与隐私声明（无个人数据收集服务器，登录认证完全经学校官方系统完成），并提供一键打开浏览器跳转源码仓库、GitHub Issues 与历史 Releases 的入口。

@@ -19,6 +19,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.time.Instant
 import java.time.LocalDate
@@ -49,6 +51,7 @@ data class CalendarSyncReport(
     val updated: Int = 0,
     val deleted: Int = 0,
     val unchanged: Int = 0,
+    val failedCount: Int = 0,
     val message: String = ""
 )
 
@@ -60,6 +63,42 @@ data class CalendarSyncReport(
  *    without ever altering or removing events created by other apps.
  */
 object SystemCalendarManager {
+
+    private val calendarSyncMutex = Mutex()
+
+    /**
+     * Pure-Kotlin report builder ensuring any insert/update/delete failure accurately marks
+     * [CalendarSyncReport.success] = false instead of silently reporting success.
+     */
+    fun buildSyncReport(
+        targetCalendarId: Long,
+        targetCalendarName: String,
+        inserted: Int,
+        updated: Int,
+        deleted: Int,
+        unchanged: Int,
+        failedInserts: Int,
+        failedUpdates: Int,
+        failedDeletes: Int
+    ): CalendarSyncReport {
+        val totalFailed = failedInserts + failedUpdates + failedDeletes
+        val msg = if (totalFailed > 0) {
+            "同步「$targetCalendarName」存在 $totalFailed 项失败（写入失败 $failedInserts、更新失败 $failedUpdates、删除失败 $failedDeletes；成功：新增 $inserted，更新 $updated，清理 $deleted）"
+        } else {
+            "已同步至「$targetCalendarName」：新增 $inserted，更新 $updated，清理 $deleted，未变 $unchanged"
+        }
+        return CalendarSyncReport(
+            success = totalFailed == 0,
+            targetCalendarId = targetCalendarId,
+            targetCalendarName = targetCalendarName,
+            inserted = inserted,
+            updated = updated,
+            deleted = deleted,
+            unchanged = unchanged,
+            failedCount = totalFailed,
+            message = msg
+        )
+    }
 
     const val DEDICATED_ACCOUNT_NAME = "我的课表"
     const val DEDICATED_CALENDAR_NAME = "my_campus_schedule_calendar"
@@ -302,8 +341,24 @@ object SystemCalendarManager {
         preferredTargetCalendarId: Long,
         targetSemesterId: Long? = null
     ): CalendarSyncReport = withContext(Dispatchers.IO) {
+        calendarSyncMutex.withLock {
+            syncCoursesToSystemCalendarLocked(
+                context = context,
+                repository = repository,
+                preferredTargetCalendarId = preferredTargetCalendarId,
+                targetSemesterId = targetSemesterId
+            )
+        }
+    }
+
+    private suspend fun syncCoursesToSystemCalendarLocked(
+        context: Context,
+        repository: ScheduleRepository,
+        preferredTargetCalendarId: Long,
+        targetSemesterId: Long? = null
+    ): CalendarSyncReport {
         if (!hasReadPermission(context) || !hasWritePermission(context)) {
-            return@withContext CalendarSyncReport(
+            return CalendarSyncReport(
                 success = false,
                 message = "尚未授予系统日历读写权限，无法同步课程到系统日历"
             )
@@ -323,7 +378,7 @@ object SystemCalendarManager {
             targetCal = writable.firstOrNull { it.isLocal } ?: writable.firstOrNull()
         }
         if (targetCal == null) {
-            return@withContext CalendarSyncReport(
+            return CalendarSyncReport(
                 success = false,
                 message = "当前设备未找到可写入的系统日历账户"
             )
@@ -357,24 +412,37 @@ object SystemCalendarManager {
         var deletedCount = 0
         var updatedCount = 0
         var insertedCount = 0
+        var failedDeletes = 0
+        var failedUpdates = 0
+        var failedInserts = 0
 
         // 1. Delete stale / removed / migrated mapped events (ONLY events created by this app!)
         for (mapping in diff.toDelete) {
-            runCatching {
+            val deleteResult = runCatching {
                 val delUri = ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, mapping.systemEventId)
                 context.contentResolver.delete(delUri, null, null)
             }
-            repository.deleteCalendarMappingById(mapping.id)
-            deletedCount++
+            if (deleteResult.isSuccess) {
+                repository.deleteCalendarMappingById(mapping.id)
+                deletedCount++
+            } else {
+                // Keep mapping so subsequent sync can retry deleting the orphaned calendar event
+                failedDeletes++
+            }
         }
 
-        // 2. Update changed mapped events in place (re-inserting if user deleted the event externally)
+        // 2. Update changed mapped events in place (re-inserting only if user deleted the event externally)
         for ((mapping, occ) in diff.toUpdate) {
             val values = buildEventContentValues(targetCal.id, occ, tzId)
-            val rows = runCatching {
+            val updateResult = runCatching {
                 val updUri = ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, mapping.systemEventId)
                 context.contentResolver.update(updUri, values, null, null)
-            }.getOrDefault(0)
+            }
+            if (updateResult.isFailure) {
+                failedUpdates++
+                continue
+            }
+            val rows = updateResult.getOrDefault(0)
             if (rows > 0) {
                 repository.upsertCalendarMapping(
                     mapping.copy(
@@ -396,6 +464,8 @@ object SystemCalendarManager {
                         )
                     )
                     insertedCount++
+                } else {
+                    failedUpdates++
                 }
             }
         }
@@ -416,18 +486,21 @@ object SystemCalendarManager {
                     )
                 )
                 insertedCount++
+            } else {
+                failedInserts++
             }
         }
 
-        CalendarSyncReport(
-            success = true,
+        return buildSyncReport(
             targetCalendarId = targetCal.id,
             targetCalendarName = targetCal.displayName,
             inserted = insertedCount,
             updated = updatedCount,
             deleted = deletedCount,
             unchanged = diff.unchangedCount,
-            message = "已同步至「${targetCal.displayName}」：新增 $insertedCount，更新 $updatedCount，清理 $deletedCount，未变 ${diff.unchangedCount}"
+            failedInserts = failedInserts,
+            failedUpdates = failedUpdates,
+            failedDeletes = failedDeletes
         )
     }
 
@@ -438,18 +511,22 @@ object SystemCalendarManager {
         context: Context,
         repository: ScheduleRepository
     ): Int = withContext(Dispatchers.IO) {
-        if (!hasWritePermission(context)) return@withContext 0
-        val mappings = repository.getAllCalendarMappings()
-        var removed = 0
-        for (m in mappings) {
-            runCatching {
-                val uri = ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, m.systemEventId)
-                context.contentResolver.delete(uri, null, null)
+        calendarSyncMutex.withLock {
+            if (!hasWritePermission(context)) return@withLock 0
+            val mappings = repository.getAllCalendarMappings()
+            var removed = 0
+            for (m in mappings) {
+                val delRes = runCatching {
+                    val uri = ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, m.systemEventId)
+                    context.contentResolver.delete(uri, null, null)
+                }
+                if (delRes.isSuccess) {
+                    repository.deleteCalendarMappingById(m.id)
+                    removed++
+                }
             }
-            repository.deleteCalendarMappingById(m.id)
-            removed++
+            removed
         }
-        removed
     }
 
     /**

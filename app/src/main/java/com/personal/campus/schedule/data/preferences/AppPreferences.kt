@@ -43,6 +43,8 @@ data class UserSettings(
     val solarTermReminderEnabled: Boolean = true,
     val careCopyEnabled: Boolean = true,
     val festivalDecorationEnabled: Boolean = true,
+    val festivalAnimationEnabled: Boolean = true,
+    val festivalPreviewThemeId: String = "",
     val quietHoursEnabled: Boolean = false,
     val quietStartMinuteOfDay: Int = 23 * 60, // 23:00
     val quietEndMinuteOfDay: Int = 7 * 60,    // 07:00
@@ -108,6 +110,8 @@ class AppPreferences(private val context: Context) {
         val SOLAR_TERM_REMINDER_ENABLED = booleanPreferencesKey("solar_term_reminder_enabled")
         val CARE_COPY_ENABLED = booleanPreferencesKey("care_copy_enabled")
         val FESTIVAL_DECORATION_ENABLED = booleanPreferencesKey("festival_decoration_enabled")
+        val FESTIVAL_ANIMATION_ENABLED = booleanPreferencesKey("festival_animation_enabled")
+        val FESTIVAL_PREVIEW_THEME_ID = stringPreferencesKey("festival_preview_theme_id")
         val QUIET_HOURS_ENABLED = booleanPreferencesKey("quiet_hours_enabled")
         val QUIET_START_MIN = intPreferencesKey("quiet_start_minute")
         val QUIET_END_MIN = intPreferencesKey("quiet_end_minute")
@@ -169,6 +173,8 @@ class AppPreferences(private val context: Context) {
             solarTermReminderEnabled = prefs[Keys.SOLAR_TERM_REMINDER_ENABLED] ?: true,
             careCopyEnabled = prefs[Keys.CARE_COPY_ENABLED] ?: true,
             festivalDecorationEnabled = prefs[Keys.FESTIVAL_DECORATION_ENABLED] ?: true,
+            festivalAnimationEnabled = prefs[Keys.FESTIVAL_ANIMATION_ENABLED] ?: true,
+            festivalPreviewThemeId = prefs[Keys.FESTIVAL_PREVIEW_THEME_ID].orEmpty(),
             quietHoursEnabled = prefs[Keys.QUIET_HOURS_ENABLED] ?: false,
             quietStartMinuteOfDay = prefs[Keys.QUIET_START_MIN] ?: (23 * 60),
             quietEndMinuteOfDay = prefs[Keys.QUIET_END_MIN] ?: (7 * 60),
@@ -284,6 +290,14 @@ class AppPreferences(private val context: Context) {
 
     suspend fun setFestivalDecorationEnabled(enabled: Boolean) {
         context.scheduleDataStore.edit { it[Keys.FESTIVAL_DECORATION_ENABLED] = enabled }
+    }
+
+    suspend fun setFestivalAnimationEnabled(enabled: Boolean) {
+        context.scheduleDataStore.edit { it[Keys.FESTIVAL_ANIMATION_ENABLED] = enabled }
+    }
+
+    suspend fun setFestivalPreviewThemeId(themeId: String) {
+        context.scheduleDataStore.edit { it[Keys.FESTIVAL_PREVIEW_THEME_ID] = themeId.trim() }
     }
 
     suspend fun setQuietHoursEnabled(enabled: Boolean) {

@@ -14,7 +14,10 @@ import com.personal.campus.schedule.data.calendar.SystemCalendarManager
 import com.personal.campus.schedule.domain.usecase.ResolveTodayScheduleUseCase
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
@@ -45,6 +48,9 @@ object ReminderScheduler {
 
     private const val PERIODIC_WORK_NAME = "campus_schedule_reminder_reconcile"
 
+    private val schedulerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val rescheduleMutex = Mutex()
+
     fun canScheduleExactAlarms(context: Context): Boolean {
         val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return false
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -66,7 +72,7 @@ object ReminderScheduler {
 
     fun rescheduleAllAsync(context: Context, triggerAutoCalendarSync: Boolean = false) {
         val appCtx = context.applicationContext
-        CoroutineScope(Dispatchers.IO).launch {
+        schedulerScope.launch {
             rescheduleAllSuspend(appCtx)
             if (triggerAutoCalendarSync) {
                 runAutoCalendarSyncIfEnabled(appCtx)
@@ -95,15 +101,15 @@ object ReminderScheduler {
         }
     }
 
-    suspend fun rescheduleAllSuspend(context: Context) {
-        val app = context.applicationContext as? ScheduleApplication ?: return
+    suspend fun rescheduleAllSuspend(context: Context) = rescheduleMutex.withLock {
+        val app = context.applicationContext as? ScheduleApplication ?: return@withLock
         val settings = app.preferences.getSnapshot()
         ReminderNotificationHelper.syncChannelsForSettings(app, settings)
         ensurePeriodicReconciliation(app)
 
         if (!settings.remindersMasterEnabled) {
             cancelAllAlarms(app)
-            return
+            return@withLock
         }
 
         val now = LocalDateTime.now()
@@ -114,8 +120,9 @@ object ReminderScheduler {
         val overrides = app.repository.getOverridesSnapshot(semester.id)
         val timeSlots = app.repository.getTimeSlotsSnapshot(semester.id)
 
-        // 1. Pre-class reminder
+        // 1. Pre-class reminder (supports simultaneous classes & near-class reschedule catch-up)
         if (settings.preClassReminderEnabled) {
+            val lastDeliveredPreKey = ReminderNotificationHelper.getLastDeliveredKey(app, "last_pre_class")
             val nextPre = ReminderSchedulePlanner.findNextPreClassAlarm(
                 semester = semester,
                 courses = courses,
@@ -123,7 +130,8 @@ object ReminderScheduler {
                 overrides = overrides,
                 timeSlots = timeSlots,
                 leadMinutes = settings.preClassLeadMinutes,
-                nowDateTime = now
+                nowDateTime = now,
+                lastDeliveredDedupKey = lastDeliveredPreKey
             )
             if (nextPre != null) {
                 scheduleAlarm(

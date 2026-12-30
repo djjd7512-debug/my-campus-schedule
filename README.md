@@ -1,4 +1,4 @@
-# 我的课表（MyCampusSchedule V1.5.0 · 课表数据可靠性与独立多学期架构）
+# 我的课表（MyCampusSchedule V1.5.1 · 稳定性修复与节日氛围体验更新）
 
 一款面向**长沙工业学院**学生的原生离线优先 Android 课表与校园生活助手应用，采用 **Kotlin + Jetpack Compose + 自研 Liquid Glass 设计系统 + Room + DataStore + CalendarContract + WorkManager** 独立构建。
 
@@ -29,6 +29,22 @@
 | 多学期真实跨学期同步、复杂调课及冲突处理 | ⏳ 待更多真实场景验收 | 已完成对应的自动化测试与模拟器回归；普通真机同步成功不代表所有边界情况均已验证。 |
 
 以上实际使用结果仅代表已验证的设备、账号与场景，不代表全部机型、网络环境和边界情况均已通过。更多自动化测试记录见 [测试报告](docs/TEST_REPORT.md)。
+
+## 核心特性（V1.5.1 新增）
+
+- **数据可靠性与系统稳定性全面加固（V1.5.1）**：
+  - **拆分/合并/单双周调课无损保护**：修复排课拆分（1→N）、合并（N→1）及单双周切换时本地「全部周次」与「单周」调课记录丢失、重复幽灵周或错误遮盖官方新周次的问题，历史学期、手动课程与个人设置完整保留；
+  - **实际教学周次级完整性检测**：在既有课程数、星期分布与周次上限检测之上，新增全学期总授课周次频次、繁忙教学周骤降及单排课周次大幅萎缩检测，进一步防止不完整接口数据误删或造成异常；
+  - **系统日历失败准确上报与并发保护**：修复 `SystemCalendarManager` 在系统日历插入/更新/删除失败时仍报告成功的问题（删除失败保留本地映射以便下次重试），并为日历同步、提醒重排与桌面小组件刷新统一加互斥锁；
+  - **同时上课与临近上课调课提醒补全**：课前提醒支持将同一开始时间的多门冲突课程合并展示，并在课程临时调入提前提醒窗口内时自动补发不遗漏（结合去重键防止重复弹窗）；
+  - **WebView 来源守卫与 Excel 解析安全上限**：强化在线同步 WebView 仅放行可信 HTTPS 跳转与校内下载来源；为 `.xlsx`/`.xls` 读取器增加 ZIP 条目数/解压体积上限、路径穿越拦截及 XML 安全解析配置。
+- **原创本地轻量节日氛围系统（V1.5.1）**：
+  - **复用既有农历与节气引擎**：零重复建设、零新增网络请求与第三方 SDK，且**绝不改变实际排课、调课或放假判断**；
+  - **原创 Liquid Glass 轻视觉点缀**：覆盖春节（红灯笼/梅花/金点）、元宵（花灯/汤圆）、端午（粽叶/小粽子）、中秋（圆月/玉兔/桂花）、七夕（星空/鹊桥）、元旦（星光/新年元素）、圣诞节（轻柔动态飘雪/小圣诞树/松枝/暖色灯串）、冬至（暖色/汤圆饺子）、国庆节（简洁庄重红金）；
+  - **庄重纪念日克制呈现**：国家公祭日（12 月 13 日）采用**局部低饱和度黑白配色与庄重纪念文案**，自动暂停庆祝性动画与欢快问候，**绝不强制整应用变黑白**，完整保留课程辨识度；清明节等庄重纪念日同样保持静默克制；
+  - **可控、省电且无遮挡**：完整适配深/浅色模式，不遮挡课程与底部导航栏手势；设置页支持独立关闭节日装饰、关闭动效，并提供**节日效果预览**方便非节日期间测试；页面不可见时自动暂停动画，省电模式自动降低动态效果。
+- **设置页「关于应用」与开源入口（V1.5.1）**：
+  - 展示当前版本号与 Build 号、开源与隐私声明（明确不设个人数据收集服务器、登录认证完全通过学校官方系统完成），并提供直达源码仓库、问题反馈（Issues）与历史版本（Releases）的快捷入口。
 
 ## 核心特性（V1.5.0）
 
@@ -136,7 +152,7 @@ app/
       repository/     # ScheduleRepository（事务写盘、非破坏性编辑、导入去重提交、日历映射维护）
       update/         # UpdateSourceConfig / MultiSourceUpdateClient / GitHubReleaseParser / ApkVerifier / AppUpdateManager / UpdateCheckWorker
     domain/
-      calendar/       # ChineseLunarCalendar（1900-2100 农历/闰月/二十四节气）& FestivalCatalog（节日目录与系统去重融合）
+      calendar/       # ChineseLunarCalendar（1900-2100 农历/闰月/二十四节气）、FestivalCatalog 与 FestivalAmbianceResolver（节日氛围解析）
       care/           # CareMessageEngine（13 类场景多套本地原创人文关怀文案与庄重纪念日语气控制）
       model/          # 领域模型与导入预览模型
       usecase/        # WeekCalculator / ResolveWeekScheduleUseCase / ResolveTodayScheduleUseCase / ResolveDailyAgendaUseCase
@@ -149,7 +165,7 @@ app/
       importer/     # SAF 文件选择、导入预览页与教务在线同步 WebView 统一宿主
       settings/       # 学期/作息/系统日历/智能提醒/在线更新/液态玻璃设置页
       update/         # Liquid Glass 在线更新弹窗（版本对比、日志、进度、校验与确认安装）
-      components/     # 统一 Liquid Glass 玻璃容器、胶囊按钮、1:1 直追弹性拖动导航栏（LiquidNavDragMath）与弹窗
+      components/     # 统一 Liquid Glass 玻璃容器、胶囊按钮、1:1 直追弹性拖动导航栏（LiquidNavDragMath）、节日轻量氛围条（FestivalAmbianceOverlay）与弹窗
       theme/          # Liquid Glass 浅/深色配色、硬件模糊分级策略与低饱和度色板
     widget/           # 小/中尺寸桌面小组件与跨日刷新接收器
     util/             # WeekMaskUtils / DateTimeUtils

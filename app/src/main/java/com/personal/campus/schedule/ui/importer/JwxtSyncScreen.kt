@@ -2193,6 +2193,10 @@ fun JwxtSyncScreen(
                             accept
                         },
                         onSameOriginBinaryExport = { dataUrl, fileName, originTag ->
+                            if (!JwxtSyncStateMachine.isTrustedJwxtOrigin(webViewRef?.url ?: currentUrl)) {
+                                viewModel.logDiag("SYNC_GUARD", "拦截非同源二进制导出回调 ($originTag)")
+                                return@buildSyncWebView
+                            }
                             cancelInPageAutomation(webViewRef)
                             stage = SyncStage.PARSING
                             viewModel.logDiag("DOWNLOAD", "收到同源导出二进制 ($originTag), file=$fileName")
@@ -2203,6 +2207,10 @@ fun JwxtSyncScreen(
                             )
                         },
                         onSameOriginBinaryError = { reason, fallbackHint ->
+                            if (!JwxtSyncStateMachine.isTrustedJwxtOrigin(webViewRef?.url ?: currentUrl)) {
+                                viewModel.logDiag("SYNC_GUARD", "拦截非同源二进制导出异常回调")
+                                return@buildSyncWebView
+                            }
                             downloadInFlight = false
                             viewModel.logDiag("DOWNLOAD", "同源二进制导出失败: $reason ($fallbackHint)")
                             enterManualAssist(
@@ -2211,6 +2219,11 @@ fun JwxtSyncScreen(
                             )
                         },
                         onHttpDownloadFallback = { url, userAgent, disposition, mimeType ->
+                            if (!JwxtOnlineImportConfig.isTrustedDownloadUrl(url)) {
+                                downloadInFlight = false
+                                viewModel.logUrlDiag("SYNC_GUARD", "拦截非学校 HTTPS 下载地址", url)
+                                return@buildSyncWebView
+                            }
                             cancelInPageAutomation(webViewRef)
                             stage = SyncStage.PARSING
                             viewModel.logUrlDiag("DOWNLOAD", "HttpURLConnection 备用下载", url, "mime=$mimeType")
@@ -2225,7 +2238,10 @@ fun JwxtSyncScreen(
                             )
                         },
                         onRenderDiagReport = { summary ->
-                            viewModel.logDiag("DOM", summary)
+                            val pageHost = JwxtOnlineImportConfig.extractDisplayHost(webViewRef?.url ?: currentUrl)
+                            if (JwxtOnlineImportConfig.isOfficialSchoolHost(pageHost)) {
+                                viewModel.logDiag("DOM", summary)
+                            }
                         }
                     ).also { wv ->
                         webViewRef = wv
@@ -2682,9 +2698,10 @@ private fun buildSyncWebView(
             if (request.isForMainFrame) {
                 viewModel.logUrlDiag("NAV", "redirect/nav", targetUrl)
             }
-            if (targetUrl.startsWith("https://") || targetUrl.startsWith("http://")) {
+            if (JwxtOnlineImportConfig.isAllowedWebViewNavigationUrl(targetUrl)) {
                 return false
             }
+            viewModel.logUrlDiag("GUARD", "blocked_untrusted_nav", targetUrl)
             return true
         }
 

@@ -39,7 +39,10 @@ data class WeekScheduleUiState(
     val today: LocalDate = LocalDate.now(),
     val timeSlots: List<TimeSlotEntity> = emptyList(),
     val courses: List<ScheduledCourseItem> = emptyList(),
-    val showNonCurrentWeek: Boolean = false
+    val showNonCurrentWeek: Boolean = false,
+    val festivalDecorationEnabled: Boolean = true,
+    val festivalAnimationEnabled: Boolean = true,
+    val festivalPreviewThemeId: String = ""
 ) {
     val isViewingNonReminderSemester: Boolean
         get() = semester != null &&
@@ -130,7 +133,10 @@ class WeekScheduleViewModel(application: Application) : AndroidViewModel(applica
                 today = today,
                 timeSlots = bundle.timeSlots,
                 courses = resolved,
-                showNonCurrentWeek = settings.showNonCurrentWeek
+                showNonCurrentWeek = settings.showNonCurrentWeek,
+                festivalDecorationEnabled = settings.festivalDecorationEnabled,
+                festivalAnimationEnabled = settings.festivalAnimationEnabled,
+                festivalPreviewThemeId = settings.festivalPreviewThemeId
             )
         }
     }.stateIn(

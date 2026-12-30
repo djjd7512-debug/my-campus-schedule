@@ -73,29 +73,50 @@ class ReminderReceiver : BroadcastReceiver() {
             now = LocalTime.MIN
         )
 
-        // Dynamically re-verify the course still exists today (handles cancellations / rescheduling!)
-        val matched = res.items.firstOrNull { c ->
-            (sessionId <= 0L || c.item.sessionId == sessionId) &&
-                abs((c.startTime.toSecondOfDay() - now.toSecondOfDay()) / 60 - settings.preClassLeadMinutes) <= 20
-        } ?: return
+        // Dynamically re-verify all courses starting soon (handles cancellations, near-class reschedules, AND simultaneous classes!)
+        val maxWindowMin = settings.preClassLeadMinutes + 20
+        val upcoming = res.items.filter { c ->
+            val minutesUntilStart = (c.startTime.toSecondOfDay() - now.toSecondOfDay()) / 60
+            minutesUntilStart in 0..maxWindowMin
+        }
+        if (upcoming.isEmpty()) return
 
-        val msg = CareMessageEngine.buildPreClassMessage(
-            course = matched,
-            leadMinutes = settings.preClassLeadMinutes,
-            careEnabled = settings.careCopyEnabled
-        )
+        // Pick all simultaneous courses at the earliest upcoming startTime (or matching sessionId's startTime)
+        val anchorStartTime = upcoming.firstOrNull { sessionId > 0L && it.item.sessionId == sessionId }?.startTime
+            ?: upcoming.minOf { it.startTime }
+        val matchedGroup = upcoming.filter { it.startTime == anchorStartTime }
+        if (matchedGroup.isEmpty()) return
+
+        val (title, body) = if (matchedGroup.size == 1) {
+            val single = matchedGroup.first()
+            val minutesLeft = ((single.startTime.toSecondOfDay() - now.toSecondOfDay()) / 60).coerceAtLeast(1)
+            val msg = CareMessageEngine.buildPreClassMessage(
+                course = single,
+                leadMinutes = minOf(settings.preClassLeadMinutes, minutesLeft),
+                careEnabled = settings.careCopyEnabled
+            )
+            msg.title to msg.body
+        } else {
+            val startText = matchedGroup.first().startTimeText
+            val summary = matchedGroup.joinToString("；") { c ->
+                val loc = c.item.location.takeIf { it.isNotBlank() }?.let { "（$it）" }.orEmpty()
+                "${c.item.name}$loc"
+            }
+            "即将上课（同时 ${matchedGroup.size} 门 · $startText）" to "以下课程时间重叠，请确认实际前往教室：$summary"
+        }
+        val primarySessionId = matchedGroup.first().item.sessionId
         ReminderNotificationHelper.postReminderIfAllowed(
             context = app,
             settings = settings,
             channelId = ReminderNotificationHelper.CHANNEL_PRE_CLASS,
             notificationId = ReminderNotificationHelper.NOTIF_ID_PRE_CLASS,
-            title = msg.title,
-            body = msg.body,
+            title = title,
+            body = body,
             dedupSlot = "last_pre_class",
             dedupKey = dedupKey,
             scheduledTriggerMillis = triggerMs,
             openTab = WidgetUpdateHelper.TAB_WEEK,
-            courseSessionId = matched.item.sessionId
+            courseSessionId = primarySessionId
         )
     }
 
