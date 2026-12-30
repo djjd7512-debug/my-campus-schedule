@@ -1097,14 +1097,38 @@ fun JwxtSyncScreen(
                             when (step) {
                                 "clicked_print" -> {
                                     clickedPrintOnSchedulePage = true
-                                    exportSubstepText = "已点击「打印」，正在定位 Excel 导出选项…"
+                                    exportSubstepText = "已点击「打印」，正在等待打印报表页面加载…"
+                                }
+                                "clicked_direct_excel" -> {
+                                    // May either start download directly OR open a Raqsoft 「打印报表页面」 modal;
+                                    // keep exportDownloadPending=false until report icon is clicked or direct_excel_no_modal fires
+                                    clickedPrintOnSchedulePage = true
+                                    exportSubstepText = "已触发课表打印/导出入口，等待报表或文件响应…"
+                                }
+                                "report_iframe_detected" -> {
+                                    exportDownloadPending = false
+                                    exportSubstepText = "已打开打印报表页面，等待课表渲染并定位 Excel 图标…"
                                 }
                                 "clicked_subpage_export_menu" -> {
                                     exportSubstepText = "已点击打印页「导出」入口，正在定位 Excel 选项…"
                                 }
-                                "clicked_direct_excel", "clicked_print_excel", "clicked_subpage_excel" -> {
+                                "clicked_report_excel", "clicked_print_excel", "clicked_subpage_excel" -> {
                                     exportDownloadPending = true
-                                    exportSubstepText = "已触发官方 Excel 导出，等待课表文件下载…"
+                                    exportSubstepText = "已点击报表 Excel 导出图标，等待课表文件下载…"
+                                }
+                                "direct_excel_no_modal" -> {
+                                    // Direct button did not open any report modal and no download arrived within 12s
+                                    enterManualAssist(
+                                        reasonLog = "触发导出入口后未打开报表弹窗且未收到文件下载 ($diag)",
+                                        banner = "未检测到自动下载文件，已保留当前页面，请手动点击页面导出图标或改用本地导入"
+                                    )
+                                }
+                                "report_excel_not_found" -> {
+                                    // Keep the already-open 「打印报表页面」 modal intact so user can tap the green Excel icon directly
+                                    enterManualAssist(
+                                        reasonLog = "打印报表页面未定位到 Excel 图标 ($diag)",
+                                        banner = "已打开打印报表页面，未能自动定位绿色 Excel 图标，请直接点击工具栏最左侧绿色 Excel 图标下载"
+                                    )
                                 }
                                 "no_print_or_export", "print_submenu_not_found", "subpage_excel_not_found" -> {
                                     val curCat = JwxtSyncStateMachine.classifyUrl(wv?.url ?: currentUrl)
@@ -1118,7 +1142,7 @@ fun JwxtSyncScreen(
                                     } else {
                                         enterManualAssist(
                                             reasonLog = "未定位到官方打印/Excel导出入口 ($step | $diag)",
-                                            banner = "未能自动完成打印导出，已保留当前课表页面，请手动点击「打印」并导出 Excel，或改用本地导入"
+                                            banner = "未能自动定位报表 Excel 图标，已保留当前页面，请直接点击工具栏绿色 Excel 图标下载"
                                         )
                                     }
                                 }

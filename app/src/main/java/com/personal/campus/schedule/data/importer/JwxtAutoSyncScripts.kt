@@ -38,14 +38,14 @@ object JwxtAutoSyncScripts {
                 }
             }
         }
-        function collectSameOriginDocs(rootDoc) {
-            var docs = [];
+        function collectSameOriginDocsWithMeta(rootDoc) {
+            var list = [];
             var visited = [];
-            function walk(doc, depth) {
+            function walk(doc, iframeEl, depth) {
                 if (!doc || depth > 4) return;
                 if (visited.indexOf(doc) !== -1) return;
                 visited.push(doc);
-                docs.push(doc);
+                list.push({ doc: doc, iframeEl: iframeEl || null, depth: depth });
                 try {
                     var frames = doc.querySelectorAll('iframe, frame');
                     for (var i = 0; i < frames.length; i++) {
@@ -53,14 +53,17 @@ object JwxtAutoSyncScripts {
                             var childDoc = frames[i].contentDocument ||
                                 (frames[i].contentWindow && frames[i].contentWindow.document);
                             if (childDoc && childDoc.readyState) {
-                                walk(childDoc, depth + 1);
+                                walk(childDoc, frames[i], depth + 1);
                             }
                         } catch (crossErr) {}
                     }
                 } catch (e) {}
             }
-            walk(rootDoc || document, 0);
-            return docs;
+            walk(rootDoc || document, null, 0);
+            return list;
+        }
+        function collectSameOriginDocs(rootDoc) {
+            return collectSameOriginDocsWithMeta(rootDoc).map(function(item) { return item.doc; });
         }
         function normText(s) {
             return String(s || '').replace(/\s+/g, ' ').trim();
@@ -756,7 +759,7 @@ object JwxtAutoSyncScripts {
     fun buildPrintAndExportScript(
         runId: Int,
         printSubpageOnly: Boolean = false,
-        submenuTimeoutMs: Int = if (printSubpageOnly) 12000 else 8500
+        submenuTimeoutMs: Int = if (printSubpageOnly) 12000 else 12000
     ): String = """
         (function() {
             $COMMON_DOM_HELPERS
@@ -766,7 +769,12 @@ object JwxtAutoSyncScripts {
             var deadlineTimer = null;
             var hoverRetryTimer = null;
             var genericExportSettleTimer = null;
+            var reportSettleTimer = null;
             var preClickNodes = [];
+            var preClickDocs = [];
+            var stage1ClickedEl = null;
+            var stage1WasDirectExcel = false;
+            var reportFrameReported = false;
             var clickedGenericExportEl = null;
             var selectedFormatAlready = false;
 
@@ -778,6 +786,7 @@ object JwxtAutoSyncScripts {
                 if (deadlineTimer) { clearTimeout(deadlineTimer); deadlineTimer = null; }
                 if (hoverRetryTimer) { clearTimeout(hoverRetryTimer); hoverRetryTimer = null; }
                 if (genericExportSettleTimer) { clearTimeout(genericExportSettleTimer); genericExportSettleTimer = null; }
+                if (reportSettleTimer) { clearTimeout(reportSettleTimer); reportSettleTimer = null; }
             }
             registerCleanup($runId, cleanup);
 
@@ -793,6 +802,224 @@ object JwxtAutoSyncScripts {
                 finished = true;
                 cleanup();
                 reportStep(step, detail);
+            }
+
+            function isSameOrRelatedToStage1(el) {
+                if (!el || !stage1ClickedEl) return false;
+                try {
+                    return el === stage1ClickedEl ||
+                        (stage1ClickedEl.contains && stage1ClickedEl.contains(el)) ||
+                        (el.contains && el.contains(stage1ClickedEl));
+                } catch (e) {
+                    return el === stage1ClickedEl;
+                }
+            }
+
+            function isReportFrameMeta(meta) {
+                if (!meta || !meta.doc) return false;
+                var doc = meta.doc;
+                var ifr = meta.iframeEl;
+                try {
+                    var href = String((doc.location && doc.location.href) || '').toLowerCase();
+                    var src = String((ifr && ifr.getAttribute && ifr.getAttribute('src')) || '').toLowerCase();
+                    if (/\/report\/|raqsoft|showreport|reportjsp|printreport|ureport|finereport/.test(href + ' ' + src)) {
+                        return true;
+                    }
+                    if (ifr && ifr.closest) {
+                        var layer = ifr.closest('.layui-layer, .modal, .el-dialog, .ant-modal, [role="dialog"]');
+                        if (layer) {
+                            var titleEl = layer.querySelector('.layui-layer-title, .modal-title, .el-dialog__title, .ant-modal-title');
+                            var titleTxt = titleEl ? normText(titleEl.innerText || '') : '';
+                            if (/打印|报表|导出|预览/.test(titleTxt)) return true;
+                        }
+                    }
+                    if (preClickDocs.indexOf(doc) === -1 && doc.querySelector &&
+                        doc.querySelector('[onclick*="saveAsExcel" i], [onclick*="exportExcel" i], [class*="ico_excel" i], [class*="excel" i], img[src*="excel" i]')) {
+                        return true;
+                    }
+                } catch (e) {}
+                return false;
+            }
+
+            function isReportDocRendered(doc) {
+                if (!doc) return false;
+                try {
+                    if (doc.readyState !== 'complete') return false;
+                    if (hasBlockingLoader([doc])) return false;
+                    var tables = doc.querySelectorAll('table');
+                    for (var i = 0; i < tables.length; i++) {
+                        var rows = tables[i].querySelectorAll('tr');
+                        if (rows.length >= 4) {
+                            var sample = normText(tables[i].innerText || '').slice(0, 900);
+                            if ((sample.indexOf('星期一') !== -1 && sample.indexOf('星期二') !== -1) ||
+                                (sample.indexOf('周一') !== -1 && sample.indexOf('周二') !== -1) ||
+                                sample.indexOf('节次') !== -1 ||
+                                rows.length >= 8) {
+                                return true;
+                            }
+                        }
+                    }
+                } catch (e) {}
+                return false;
+            }
+
+            function getFileNameToken(urlStr) {
+                var clean = String(urlStr || '').split('?')[0].split('#')[0];
+                var idx = clean.lastIndexOf('/');
+                return (idx >= 0 ? clean.slice(idx + 1) : clean).toLowerCase();
+            }
+
+            function scoreReportIconExcelElement(el) {
+                if (!isElementVisible(el)) return null;
+                if (isSameOrRelatedToStage1(el)) return null;
+                try {
+                    var rect = el.getBoundingClientRect();
+                    if (rect.width > 240 || rect.height > 120) return null;
+                } catch (e) {}
+
+                var tag = (el.tagName || '').toLowerCase();
+                var label = getElementLabel(el);
+                var titleAttr = normText((el.getAttribute && (el.getAttribute('title') || el.getAttribute('alt') || el.getAttribute('aria-label') || el.getAttribute('data-title'))) || '');
+                var onclickAttr = String((el.getAttribute && el.getAttribute('onclick')) || '');
+                var hrefAttr = String((el.getAttribute && el.getAttribute('href')) || '');
+                if (!onclickAttr && !hrefAttr && (tag === 'span' || tag === 'i' || tag === 'img') && el.parentElement) {
+                    // Inherit onclick/href/title from immediate parent <a>/<li>/<td> when floated icon child has dimensions while inline parent is 0x0
+                    var p = el.parentElement;
+                    onclickAttr = String((p.getAttribute && p.getAttribute('onclick')) || '');
+                    hrefAttr = String((p.getAttribute && p.getAttribute('href')) || '');
+                    if (!titleAttr) titleAttr = normText((p.getAttribute && (p.getAttribute('title') || p.getAttribute('aria-label'))) || '');
+                }
+                var idCls = String((el.id || '') + ' ' + (el.className || ''));
+                var srcToken = tag === 'img' ? getFileNameToken(el.getAttribute && el.getAttribute('src')) : '';
+
+                var childImg = null;
+                if (tag !== 'img' && el.querySelector) {
+                    var imgs = el.querySelectorAll('img');
+                    if (imgs.length === 1) {
+                        childImg = imgs[0];
+                        if (!srcToken) srcToken = getFileNameToken(childImg.getAttribute && childImg.getAttribute('src'));
+                        if (!titleAttr) titleAttr = normText((childImg.getAttribute && (childImg.getAttribute('title') || childImg.getAttribute('alt'))) || '');
+                    }
+                }
+
+                var bgToken = '';
+                try {
+                    var win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
+                    var bg = win.getComputedStyle(el).backgroundImage || '';
+                    if (bg && bg !== 'none') {
+                        var mBg = bg.match(/url\(["']?([^"')]+)["']?\)/i);
+                        if (mBg && mBg[1]) bgToken = getFileNameToken(mBg[1]);
+                    }
+                } catch (e) {}
+
+                // Strict exclusion of PDF, Word, Print, Pagination, Close icons
+                var checkStr = (label + ' ' + titleAttr + ' ' + onclickAttr + ' ' + hrefAttr + ' ' + idCls + ' ' + srcToken + ' ' + bgToken).toLowerCase();
+                var hasExcelWord = /excel|xls|saveasexcel|dckb|kbdc/.test(checkStr);
+                if (/pdf|word|\.doc\b|ppt|上一页|下一页|首页|末页|关闭|取消/.test(checkStr)) return null;
+                if (!hasExcelWord && /print|打印|first|prev|next|last/.test(checkStr)) return null;
+
+                var score = -1;
+                var matchBy = '';
+                if (/saveasexcel|_saveasexcel|export.*excel|excel.*export|toexcel|saveexcel|down.*excel|toxls|dckb|kbdc|exportkb/i.test(onclickAttr + ' ' + hrefAttr)) {
+                    score = 140;
+                    matchBy = 'onclick';
+                } else if (/excel|xls|导出表格|导出课表/i.test(titleAttr)) {
+                    score = 130;
+                    matchBy = 'title_alt';
+                } else if (/excel|xls/i.test(srcToken)) {
+                    score = 126;
+                    matchBy = 'img_src';
+                } else if (/ico_excel|icon[-_]?excel|btn[-_]?excel|excel[-_]?icon|excel[-_]?btn|fa-file-excel|\bexcel\b|\bxls\b/i.test(idCls)) {
+                    score = 122;
+                    matchBy = 'class_id';
+                } else if (/excel|xls/i.test(bgToken)) {
+                    score = 118;
+                    matchBy = 'bg_img';
+                } else if (label && label.length <= 20 && /excel|xls|导出表格|导出课表/i.test(label)) {
+                    score = 115;
+                    matchBy = 'text';
+                }
+
+                if (score <= 0) return null;
+                if (tag === 'a' || tag === 'button' || onclickAttr) score += 10;
+                else if (tag === 'img' || tag === 'span' || tag === 'i') score += 4;
+                return {
+                    el: el,
+                    score: score,
+                    tag: tag,
+                    matchBy: matchBy,
+                    hasTitle: Boolean(titleAttr),
+                    hasImg: Boolean(srcToken)
+                };
+            }
+
+            function findReportExcelIcon(doc) {
+                var best = null;
+                var bestScore = 0;
+                try {
+                    var nodes = doc.querySelectorAll('a, button, input[type="button"], input[type="submit"], [role="button"], [onclick], img, span, i, td, li, div');
+                    for (var i = 0; i < nodes.length; i++) {
+                        var cand = scoreReportIconExcelElement(nodes[i]);
+                        if (cand && cand.score > bestScore) {
+                            bestScore = cand.score;
+                            best = cand;
+                        }
+                    }
+                } catch (e) {}
+                return best;
+            }
+
+            function clickReportIconElement(cand) {
+                if (!cand || !cand.el) return false;
+                var target = cand.el;
+                try {
+                    if (typeof target.scrollIntoView === 'function') {
+                        target.scrollIntoView({ block: 'center', inline: 'center' });
+                    }
+                } catch (e) {}
+                // For icon-only <img>/<span>/<i> inside Raqsoft <a onclick="...">, clicking the element itself
+                // triggers any jQuery listener bound directly on the icon AND bubbles cleanly up to the parent <a>/<td onclick>!
+                try {
+                    target.click();
+                    return true;
+                } catch (e) {
+                    return activateElement(target);
+                }
+            }
+
+            function collectReportDiag(reportMetas, allDocs) {
+                var totalBtns = 0;
+                var totalImgs = 0;
+                var hasExcelOnclick = false;
+                var hasExcelSrc = false;
+                var hasExcelCls = false;
+                var renderedCount = 0;
+                for (var r = 0; r < reportMetas.length; r++) {
+                    var d = reportMetas[r].doc;
+                    if (isReportDocRendered(d)) renderedCount++;
+                    try {
+                        var ctrls = d.querySelectorAll('a, button, [onclick], span, i, img');
+                        for (var c = 0; c < ctrls.length; c++) {
+                            if (!isElementVisible(ctrls[c])) continue;
+                            var tg = (ctrls[c].tagName || '').toLowerCase();
+                            if (tg === 'img') totalImgs++; else totalBtns++;
+                            var oc = String((ctrls[c].getAttribute && ctrls[c].getAttribute('onclick')) || '').toLowerCase();
+                            var sc = String((ctrls[c].getAttribute && ctrls[c].getAttribute('src')) || '').toLowerCase();
+                            var cl = String((ctrls[c].id || '') + ' ' + (ctrls[c].className || '')).toLowerCase();
+                            if (/excel|xls/.test(oc)) hasExcelOnclick = true;
+                            if (/excel|xls/.test(sc)) hasExcelSrc = true;
+                            if (/excel|xls/.test(cl)) hasExcelCls = true;
+                        }
+                    } catch (e) {}
+                }
+                return 'frames=' + allDocs.length +
+                    ' reportFrames=' + reportMetas.length +
+                    ' reportRendered=' + renderedCount +
+                    ' rCtrls=' + totalBtns +
+                    ' rImgs=' + totalImgs +
+                    ' exOnclick=' + hasExcelOnclick +
+                    ' exSrc=' + hasExcelSrc +
+                    ' exCls=' + hasExcelCls;
             }
 
             function isInsideOverlayContainer(el) {
@@ -1003,33 +1230,103 @@ object JwxtAutoSyncScripts {
 
             function scanStage2() {
                 if (finished || !isActiveRun($runId)) return;
-                var docs = collectSameOriginDocs(document);
+                var docMetas = collectSameOriginDocsWithMeta(document);
+                var docs = docMetas.map(function(m) { return m.doc; });
                 attachStage2Observers(docs);
                 if (hasBlockingLoader(docs)) return;
 
-                var requireExplicit = Boolean(clickedGenericExportEl);
-                var cand = findStage2Excel(docs, !$printSubpageOnly || requireExplicit, requireExplicit);
-                if (cand) {
-                    if ($printSubpageOnly && !cand.explicitExcel && !clickedGenericExportEl) {
-                        // On print preview subpages (e.g. FineReport), a generic 「导出」 button may either download directly
-                        // OR open an [Excel / PDF / Word] submenu. Click it and keep observing briefly for an explicit Excel option!
-                        clickedGenericExportEl = cand.el;
-                        preClickNodes = snapshotVisibleNodes(docs);
-                        activateElement(cand.el);
-                        reportStep('clicked_subpage_export_menu', 'tag=' + cand.tag + ' score=' + cand.score + ' frames=' + docs.length);
-                        genericExportSettleTimer = setTimeout(function() {
-                            if (!finished && isActiveRun($runId)) {
-                                finishStep('clicked_subpage_excel', 'mode=generic-direct tag=' + cand.tag + ' frames=' + collectSameOriginDocs(document).length);
+                // Priority 1: Check for Raqsoft / Print Report iframe (e.g. 「打印报表页面」 modal hosting /report/raqsoft/...)
+                var reportMetas = [];
+                for (var m = 0; m < docMetas.length; m++) {
+                    if (isReportFrameMeta(docMetas[m])) reportMetas.push(docMetas[m]);
+                }
+                if (reportMetas.length > 0 && !clickedGenericExportEl) {
+                    if (!reportFrameReported) {
+                        reportFrameReported = true;
+                        reportStep('report_iframe_detected', 'reportFrames=' + reportMetas.length + ' frames=' + docs.length);
+                    }
+                    // Check readiness across the entire report frame cluster (supports both single-iframe Raqsoft
+                    // and outer toolbar iframe + inner table child iframe)
+                    var anyReportRendered = false;
+                    var allReportsLoaded = true;
+                    var bestReportIcon = null;
+                    for (var r = 0; r < reportMetas.length; r++) {
+                        var rDoc = reportMetas[r].doc;
+                        if (rDoc.readyState !== 'complete') allReportsLoaded = false;
+                        if (isReportDocRendered(rDoc)) anyReportRendered = true;
+                        if (rDoc.readyState === 'complete') {
+                            var ic = findReportExcelIcon(rDoc);
+                            if (ic && (!bestReportIcon || ic.score > bestReportIcon.score)) {
+                                bestReportIcon = ic;
                             }
-                        }, 2800);
+                        }
+                    }
+                    if (anyReportRendered && bestReportIcon) {
+                        if (reportSettleTimer) clearTimeout(reportSettleTimer);
+                        reportSettleTimer = setTimeout(function() {
+                            if (finished || !isActiveRun($runId)) return;
+                            var latestMetas = collectSameOriginDocsWithMeta(document).filter(isReportFrameMeta);
+                            var latestRendered = false;
+                            var finalIcon = null;
+                            for (var lr = 0; lr < latestMetas.length; lr++) {
+                                if (isReportDocRendered(latestMetas[lr].doc)) latestRendered = true;
+                                if (latestMetas[lr].doc.readyState === 'complete') {
+                                    var lic = findReportExcelIcon(latestMetas[lr].doc);
+                                    if (lic && (!finalIcon || lic.score > finalIcon.score)) {
+                                        finalIcon = lic;
+                                    }
+                                }
+                            }
+                            if (latestRendered && finalIcon) {
+                                clickReportIconElement(finalIcon);
+                                finishStep(
+                                    'clicked_report_excel',
+                                    'matchBy=' + finalIcon.matchBy +
+                                        ' tag=' + finalIcon.tag +
+                                        ' score=' + finalIcon.score +
+                                        ' hasTitle=' + finalIcon.hasTitle +
+                                        ' hasImg=' + finalIcon.hasImg +
+                                        ' frames=' + collectSameOriginDocs(document).length
+                                );
+                            }
+                        }, 280);
                         return;
                     }
-                    activateElement(cand.el);
-                    finishStep(
-                        $printSubpageOnly ? 'clicked_subpage_excel' : 'clicked_print_excel',
-                        'tag=' + cand.tag + ' score=' + cand.score + ' explicit=' + cand.explicitExcel + ' frames=' + docs.length
-                    );
-                    return;
+                    // If report iframe is still loading OR has an Excel icon waiting for timetable rows to finish rendering, keep waiting!
+                    if (!allReportsLoaded || bestReportIcon) {
+                        return;
+                    }
+                    // Otherwise (loaded report iframe without a direct icon, e.g. FineReport generic [导出] dropdown), fall through cleanly to Stage 2 menu detection
+                }
+
+                // If Stage 1 clicked a directExcel candidate (e.g. score=88) and no report iframe/modal opened yet,
+                // ONLY accept genuinely NEW overlay/dropdown elements (never re-click existing buttons on queryKbForXsd!)
+                var requireExplicit = Boolean(clickedGenericExportEl);
+                var cand = findStage2Excel(docs, !$printSubpageOnly || requireExplicit, requireExplicit);
+                if (cand && !isSameOrRelatedToStage1(cand.el)) {
+                    var isNewlyRevealed = preClickNodes.indexOf(cand.el) === -1 || isInsideOverlayContainer(cand.el);
+                    if (!stage1WasDirectExcel || isNewlyRevealed) {
+                        if ($printSubpageOnly && !cand.explicitExcel && !clickedGenericExportEl) {
+                            // On print preview subpages (e.g. FineReport), a generic 「导出」 button may either download directly
+                            // OR open an [Excel / PDF / Word] submenu. Click it and keep observing briefly for an explicit Excel option!
+                            clickedGenericExportEl = cand.el;
+                            preClickNodes = snapshotVisibleNodes(docs);
+                            activateElement(cand.el);
+                            reportStep('clicked_subpage_export_menu', 'tag=' + cand.tag + ' score=' + cand.score + ' frames=' + docs.length);
+                            genericExportSettleTimer = setTimeout(function() {
+                                if (!finished && isActiveRun($runId)) {
+                                    finishStep('clicked_subpage_excel', 'mode=generic-direct tag=' + cand.tag + ' frames=' + collectSameOriginDocs(document).length);
+                                }
+                            }, 2800);
+                            return;
+                        }
+                        activateElement(cand.el);
+                        finishStep(
+                            $printSubpageOnly ? 'clicked_subpage_excel' : 'clicked_print_excel',
+                            'tag=' + cand.tag + ' score=' + cand.score + ' explicit=' + cand.explicitExcel + ' frames=' + docs.length
+                        );
+                        return;
+                    }
                 }
 
                 var formatMode = trySelectExcelFormatAndConfirm(docs);
@@ -1042,8 +1339,24 @@ object JwxtAutoSyncScripts {
             function startStage2Watcher(timeoutMs, timeoutOutcome) {
                 deadlineTimer = setTimeout(function() {
                     if (!finished && isActiveRun($runId)) {
-                        var diagStr = collectSubpageDiag(collectSameOriginDocs(document));
-                        finishStep(timeoutOutcome, diagStr);
+                        var docMetas = collectSameOriginDocsWithMeta(document);
+                        var allDocs = docMetas.map(function(m) { return m.doc; });
+                        var reportMetas = docMetas.filter(isReportFrameMeta);
+                        if (reportMetas.length > 0 && !clickedGenericExportEl) {
+                            // Last-chance check on report iframe toolbar in case table row heuristic differed
+                            for (var r = 0; r < reportMetas.length; r++) {
+                                var lastIcon = findReportExcelIcon(reportMetas[r].doc);
+                                if (lastIcon) {
+                                    clickReportIconElement(lastIcon);
+                                    finishStep('clicked_report_excel', 'mode=deadline-icon matchBy=' + lastIcon.matchBy + ' tag=' + lastIcon.tag + ' frames=' + allDocs.length);
+                                    return;
+                                }
+                            }
+                            finishStep('report_excel_not_found', collectReportDiag(reportMetas, allDocs));
+                        } else {
+                            var diagStr = collectSubpageDiag(allDocs);
+                            finishStep(timeoutOutcome, diagStr);
+                        }
                     }
                 }, timeoutMs);
                 scanStage2();
@@ -1064,7 +1377,7 @@ object JwxtAutoSyncScripts {
             }
             var stage1Docs = scheduleDocs.length > 0 ? scheduleDocs : initialDocs.filter(function(doc) { return !isDashboardHomeDoc(doc); });
 
-            // Stage 1A: If an unambiguous direct Excel export control is already visible, click it!
+            // Stage 1A: Click explicit Excel/Export button if visible, then KEEP observing in case it opens a Raqsoft report modal/iframe!
             var directBest = null;
             for (var d1 = 0; d1 < stage1Docs.length; d1++) {
                 var dc = findBestDirectExcelCandidate(stage1Docs[d1]);
@@ -1073,8 +1386,15 @@ object JwxtAutoSyncScripts {
                 }
             }
             if (directBest) {
+                preClickNodes = snapshotVisibleNodes(initialDocs);
+                preClickDocs = initialDocs.slice();
+                stage1ClickedEl = directBest.el;
+                stage1WasDirectExcel = true;
                 activateElement(directBest.el);
-                finishStep('clicked_direct_excel', 'tag=' + directBest.tag + ' score=' + directBest.score + ' schedDocs=' + scheduleDocs.length + ' frames=' + initialDocs.length);
+                reportStep('clicked_direct_excel', 'tag=' + directBest.tag + ' score=' + directBest.score + ' schedDocs=' + scheduleDocs.length + ' frames=' + initialDocs.length);
+                // Keep MutationObserver alive: if this button directly triggers a download, Android DownloadListener cancels us;
+                // if it opens a 「打印报表页面」 Raqsoft iframe modal, Stage 2 will wait for render and click the green Excel icon!
+                startStage2Watcher($submenuTimeoutMs, 'direct_excel_no_modal');
                 return;
             }
 
@@ -1093,6 +1413,9 @@ object JwxtAutoSyncScripts {
             }
 
             preClickNodes = snapshotVisibleNodes(initialDocs);
+            preClickDocs = initialDocs.slice();
+            stage1ClickedEl = printBest.el;
+            stage1WasDirectExcel = false;
             activateElement(printBest.el);
             reportStep('clicked_print', 'tag=' + printBest.tag + ' score=' + printBest.score + ' schedDocs=' + scheduleDocs.length + ' frames=' + initialDocs.length);
 

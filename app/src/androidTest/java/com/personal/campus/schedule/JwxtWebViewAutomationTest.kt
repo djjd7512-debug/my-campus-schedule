@@ -517,6 +517,209 @@ class JwxtWebViewAutomationTest {
         assertEquals("高等数学", result.preview!!.candidates[0].name)
     }
 
+    @Test
+    fun raqsoftReportModalOpenedByExportButtonAutomaticallyClicksIconOnlyGreenExcel() {
+        val xlsxBase64 = Base64.encodeToString(buildSyntheticXlsx(), Base64.NO_WRAP)
+
+        // Exact reproduction of real phone log + screenshot:
+        // /admin -> clicks queryKbForXsd -> opens schedule iframe (frames=2)
+        // -> Stage 1 clicks button(onclick="dckb()", score=88) -> opens Layui modal titled 「打印报表页面」
+        // -> mounts Raqsoft iframe (/report/raqsoft/showReport.jsp) with icon-only toolbar [Excel, PDF, Word, Print]
+        val adminHomeHtml = """
+            <!DOCTYPE html>
+            <html><head><meta charset="utf-8"><title>教务系统</title></head>
+            <body>
+              <a href="javascript:void(0)" data-url="/admin/pkgl/xskb/queryKbForXsd" id="navMyKb">我的课表</a>
+              <div id="tabHost" style="width:100%;height:700px;"></div>
+              <script>
+                document.getElementById('navMyKb').addEventListener('click', function() {
+                  var ifr = document.createElement('iframe');
+                  ifr.style.width = '100%';
+                  ifr.style.height = '660px';
+                  ifr.src = 'https://tls.ccsut.cn/admin/pkgl/xskb/queryKbForXsd';
+                  document.getElementById('tabHost').appendChild(ifr);
+                });
+              </script>
+            </body></html>
+        """.trimIndent()
+
+        val scheduleIframeHtml = """
+            <!DOCTYPE html>
+            <html><head><meta charset="utf-8"><title>个人课表</title></head>
+            <body>
+              <select id="xnxq"><option value="2026-2027-1">2026-2027学年第1学期</option></select>
+              <button type="button" id="btnPrintReport" onclick="dckb()">打印</button>
+              <table><tr><th>节次</th><th>星期一</th><th>星期二</th></tr>
+              <tr><td>3-4</td><td>高等数学 张老师【1-16周】 7-北303</td><td></td></tr></table>
+              <script>
+                function dckb() {
+                  // Open Layui modal on top-level window (just like parent.layer.open in real JWXT!)
+                  var hostDoc = window.parent.document;
+                  var layer = hostDoc.createElement('div');
+                  layer.className = 'layui-layer layui-layer-iframe';
+                  layer.innerHTML = '<div class="layui-layer-title">打印报表页面</div>';
+                  var ifr = hostDoc.createElement('iframe');
+                  ifr.style.width = '100%';
+                  ifr.style.height = '580px';
+                  ifr.src = 'https://tls.ccsut.cn/report/raqsoft/showReport.jsp';
+                  layer.appendChild(ifr);
+                  hostDoc.body.appendChild(layer);
+                }
+              </script>
+            </body></html>
+        """.trimIndent()
+
+        val raqsoftReportHtml = """
+            <!DOCTYPE html>
+            <html><head><meta charset="utf-8"><title>润乾报表</title>
+            <style>
+              .tb a { display: inline-block; width: 28px; height: 28px; margin-right: 6px; }
+              .ico_excel { display: inline-block; width: 24px; height: 24px; background: #217346; }
+              .ico_pdf { display: inline-block; width: 24px; height: 24px; background: #d93025; }
+              .ico_word { display: inline-block; width: 24px; height: 24px; background: #1a73e8; }
+              .ico_print { display: inline-block; width: 24px; height: 24px; background: #666; }
+            </style></head>
+            <body>
+              <div id="toolbar" class="tb">
+                <!-- Icon-only toolbar with NO visible text labels, matching screenshot order: Excel, PDF, Word, Print -->
+                <a href="#" onclick="report1_saveAsExcel();return false;"><span class="ico_excel" title="导出excel"></span></a>
+                <a href="#" onclick="report1_saveAsPdf();return false;"><span class="ico_pdf" title="导出pdf"></span></a>
+                <a href="#" onclick="report1_saveAsWord();return false;"><span class="ico_word" title="导出word"></span></a>
+                <a href="#" onclick="report1_print();return false;"><span class="ico_print" title="打印"></span></a>
+              </div>
+              <div id="reportBody"></div>
+              <script>
+                function b64ToBlob(b64) {
+                  var bin = atob(b64);
+                  var bytes = new Uint8Array(bin.length);
+                  for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+                  return new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+                }
+                var reportRendered = false;
+                // Simulate Raqsoft async report table rendering
+                setTimeout(function() {
+                  document.getElementById('reportBody').innerHTML =
+                    '<table>' +
+                    '<tr><th>节次</th><th>星期一</th><th>星期二</th><th>星期三</th></tr>' +
+                    '<tr><td>1</td><td></td><td></td><td>高级语言程序设计</td></tr>' +
+                    '<tr><td>2</td><td></td><td></td><td>高级语言程序设计</td></tr>' +
+                    '<tr><td>3</td><td>高等数学1（上）</td><td>人工智能</td><td>大学英语A1</td></tr>' +
+                    '<tr><td>4</td><td>高等数学1（上）</td><td>体育1</td><td>大学英语A1</td></tr>' +
+                    '</table>';
+                  reportRendered = true;
+                }, 260);
+                function report1_saveAsExcel() {
+                  if (!reportRendered) return; // Must wait until timetable rendered!
+                  var url = URL.createObjectURL(b64ToBlob('$xlsxBase64'));
+                  var a = document.createElement('a');
+                  a.href = url;
+                  a.download = 'raqsoft_timetable.xlsx';
+                  document.body.appendChild(a);
+                  a.click();
+                }
+                function report1_saveAsPdf() { window.__wrongIconClicked = 'pdf'; }
+                function report1_saveAsWord() { window.__wrongIconClicked = 'word'; }
+                function report1_print() { window.__wrongIconClicked = 'print'; }
+              </script>
+            </body></html>
+        """.trimIndent()
+
+        val result = runWebViewScenario(
+            startUrl = "https://tls.ccsut.cn/admin",
+            pages = mapOf(
+                "/admin" to adminHomeHtml,
+                "/admin/pkgl/xskb/queryKbForXsd" to scheduleIframeHtml,
+                "/report/raqsoft/showReport.jsp" to raqsoftReportHtml
+            ),
+            startAtLocate = true
+        )
+
+        assertTrue("Expected report_iframe_detected, got: ${result.events}", result.events.any { it.startsWith("EXPORT:report_iframe_detected|") })
+        assertTrue("Expected clicked_report_excel, got: ${result.events}", result.events.any { it.startsWith("EXPORT:clicked_report_excel|") })
+        assertNotNull("Expected parsed Excel from Raqsoft toolbar icon: ${result.error}, events=${result.events}", result.preview)
+        assertEquals("高等数学", result.preview!!.candidates[0].name)
+    }
+
+    @Test
+    fun raqsoftReportWithCssOnlyFloatedExcelIconAndImageSrcClicksSuccessfully() {
+        val xlsxBase64 = Base64.encodeToString(buildSyntheticXlsx(), Base64.NO_WRAP)
+
+        // Tests icon-only <img src=".../excel.png"> with NO onclick attribute (jQuery-style addEventListener)
+        // inside a Raqsoft iframe, sitting right next to pdf.png / word.png / print.png
+        val scheduleHtml = """
+            <!DOCTYPE html>
+            <html><head><meta charset="utf-8"><title>个人课表</title></head>
+            <body>
+              <select id="xnxq"><option value="2026-2027-1">2026-2027学年第1学期</option></select>
+              <button type="button" id="btnPrint" onclick="openPrint()">打印</button>
+              <table><tr><th>节次</th><th>星期一</th><th>星期二</th></tr>
+              <tr><td>3-4</td><td>高等数学 张老师【1-16周】 7-北303</td><td></td></tr></table>
+              <script>
+                function openPrint() {
+                  var layer = document.createElement('div');
+                  layer.className = 'layui-layer';
+                  layer.innerHTML = '<div class="layui-layer-title">打印报表页面</div>';
+                  var ifr = document.createElement('iframe');
+                  ifr.style.width = '100%';
+                  ifr.style.height = '500px';
+                  ifr.src = 'https://tls.ccsut.cn/report/raqsoft/viewer';
+                  layer.appendChild(ifr);
+                  document.body.appendChild(layer);
+                }
+              </script>
+            </body></html>
+        """.trimIndent()
+
+        val raqsoftImgIconHtml = """
+            <!DOCTYPE html>
+            <html><head><meta charset="utf-8"><title>报表</title></head>
+            <body>
+              <div id="bar">
+                <img id="i1" src="/report/raqsoft/images/excel.png" width="24" height="24" style="display:inline-block;" />
+                <img id="i2" src="/report/raqsoft/images/pdf.png" width="24" height="24" style="display:inline-block;" />
+                <img id="i3" src="/report/raqsoft/images/word.png" width="24" height="24" style="display:inline-block;" />
+                <img id="i4" src="/report/raqsoft/images/print.png" width="24" height="24" style="display:inline-block;" />
+              </div>
+              <table>
+                <tr><th>节次</th><th>星期一</th><th>星期二</th></tr>
+                <tr><td>1</td><td>课程A</td><td></td></tr>
+                <tr><td>2</td><td>课程A</td><td></td></tr>
+                <tr><td>3</td><td>高等数学</td><td></td></tr>
+                <tr><td>4</td><td>高等数学</td><td></td></tr>
+              </table>
+              <script>
+                function b64ToBlob(b64) {
+                  var bin = atob(b64);
+                  var bytes = new Uint8Array(bin.length);
+                  for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+                  return new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+                }
+                document.getElementById('i1').addEventListener('click', function() {
+                  var url = URL.createObjectURL(b64ToBlob('$xlsxBase64'));
+                  var a = document.createElement('a');
+                  a.href = url;
+                  a.download = 'raqsoft_img_icon.xlsx';
+                  document.body.appendChild(a);
+                  a.click();
+                });
+              </script>
+            </body></html>
+        """.trimIndent()
+
+        val result = runWebViewScenario(
+            startUrl = "https://tls.ccsut.cn/admin/pkgl/xskb/queryKbForXsd",
+            pages = mapOf(
+                "/admin/pkgl/xskb/queryKbForXsd" to scheduleHtml,
+                "/report/raqsoft/viewer" to raqsoftImgIconHtml
+            ),
+            startAtLocate = false
+        )
+
+        assertTrue("Expected clicked_report_excel matched by img_src, got: ${result.events}", result.events.any { it.startsWith("EXPORT:clicked_report_excel|matchBy=img_src") })
+        assertNotNull("Expected parsed Excel from img src icon: ${result.error}, events=${result.events}", result.preview)
+        assertEquals("高等数学", result.preview!!.candidates[0].name)
+    }
+
     private data class ScenarioResult(
         val events: List<String>,
         val preview: ImportPreviewResult?,
@@ -617,7 +820,7 @@ class JwxtWebViewAutomationTest {
                 fun reportExportStep(id: Int, step: String, diag: String) {
                     mainHandler.post {
                         events.add("EXPORT:$step|$diag")
-                        if (id == runId && (step == "no_print_or_export" || step == "print_submenu_not_found" || step == "subpage_excel_not_found")) {
+                        if (id == runId && (step == "no_print_or_export" || step == "print_submenu_not_found" || step == "subpage_excel_not_found" || step == "report_excel_not_found")) {
                             errorRef.set("Export step failed: $step ($diag)")
                             doneLatch.countDown()
                         }
@@ -680,6 +883,13 @@ class JwxtWebViewAutomationTest {
             wv.webViewClient = object : WebViewClient() {
                 override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
                     val path = request?.url?.path ?: return null
+                    if (path.endsWith(".png")) {
+                        val tinyPng = Base64.decode(
+                            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+                            Base64.DEFAULT
+                        )
+                        return WebResourceResponse("image/png", null, ByteArrayInputStream(tinyPng))
+                    }
                     val html = pages[path] ?: return null
                     return WebResourceResponse(
                         "text/html",

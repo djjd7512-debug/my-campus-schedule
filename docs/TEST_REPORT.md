@@ -231,3 +231,26 @@ gradle testDebugUnitTest --rerun-tasks --console=plain \
 | Release 构建、LintVital 与隐私审计 | **PASS** | `app-release.apk` **1,832,421 B（1.75 MB）**，0 编译告警，0 Lint 错误，131 个条目，`PrivacyBadCount=0` |
 | 模拟器覆盖安装烟雾测试 | **PASS** | `adb install -r` 覆盖安装成功，冷启动无崩溃（`FatalLogcatLength=0`） |
 | 真实学校线上账号全自动导出闭环 | **⏳ 待真机实测** | 需用户在真实手机上覆盖安装 `v1.1.3` Release APK 验证线上打印页面实际导出效果 |
+
+---
+
+## 11. V1.1.4 润乾报表（Raqsoft）打印弹窗绿色 Excel 图标自动适配验收（已执行并通过）
+
+基于真机实测截图与日志（已于 1.7 秒内全自动完成会话核验 → 点击 `queryKbForXsd` → 等待课表 25 格及学期控件就绪 → 自动打开 Layui「打印报表页面」并渲染 `/report/raqsoft/` 润乾报表），针对工具栏最左侧**无文字绿色 Excel 图标**完成精准适配（升级至 `versionCode=5 / versionName=1.1.4`，登录、自动导航、下载接管与液态玻璃 UI 均保持不变）：
+
+### 11.1 修复与适配要点
+
+1. **Stage 1 后保持观察器接续**：点击课表页导出/打印按钮后不再立即注销 `MutationObserver`，同时自动检测直接下载与新弹出的 Layui「打印报表页面」润乾报表 `iframe`（防重复点击 Stage 1 元素）。
+2. **等待报表 `iframe` 初始化及课表渲染**：通过 `isReportFrameMeta` 与 `isReportDocRendered` 识别 `/report/raqsoft/` 或标题含「打印/报表」的模态 `iframe`（兼容单层与外栏+内表双层 `iframe`），等待 `readyState === 'complete'`、无加载遮罩且报表课表行渲染完毕后触发点击。
+3. **无文字绿色 Excel 图标精准定位**：支持 `onclick`/`href`（`report1_saveAsExcel` 等）、`title`/`alt`/`aria-label`、`img[src]` 文件名、`class`/`id`（`ico_excel` 等）与计算样式 `background-image`，同时继承父级 `<a>`/`<li>`/`<td>` 的 `onclick`（兼容浮动图标子元素），并严格排除相邻 PDF、Word、打印及翻页图标。
+4. **保底不跳离已打开报表页**：若报表页未定位到图标，停留在当前「打印报表页面」降级手动辅助并输出脱敏控件结构诊断，用户可一键手动点击。
+
+### 11.2 验证结果
+
+| 检查项 | 结果 | 详情 |
+| --- | --- | --- |
+| JVM 全量单元测试 | **PASS (27/27)** | 含双份真实 `.xlsx` 样本回归与润乾报表脚本契约校验 |
+| 模拟器真内核 Chromium WebView 测试（`connectedDebugAndroidTest`） | **PASS (8/8)** | 原有 6 项全部通过 + 新增 2 项润乾报表复现测试：① `/admin` → `queryKbForXsd` iframe → `dckb()` 弹出「打印报表页面」`/report/raqsoft/showReport.jsp`（无文字图标栏 Excel/PDF/Word/Print）等待课表渲染后点击 `report1_saveAsExcel()` 完成下载解析；② 纯 `<img src="/report/raqsoft/images/excel.png">` + `addEventListener` 无 `onclick` 场景通过 `matchBy=img_src` 自动点击并解析 |
+| Release 构建、LintVital 与隐私审计 | **PASS** | `app-release.apk` **1,848,809 B（1.76 MB）**，0 编译告警，0 Lint 错误，131 条目，`PrivacyBadCount=0` |
+| 模拟器覆盖安装烟雾测试 | **PASS** | `adb install -r` 覆盖安装成功，冷启动正常（`FatalLogcatLength=0`） |
+| 真机线上润乾报表自动点击下载闭环 | **⏳ 待真机实测** | 请在真机覆盖安装 `v1.1.4` Release APK 验证最后一次自动点击绿色 Excel 图标并回写本地课表的完整闭环 |
