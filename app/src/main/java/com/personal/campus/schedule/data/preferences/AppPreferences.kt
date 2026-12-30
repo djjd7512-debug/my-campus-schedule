@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.personal.campus.schedule.data.update.UpdateRoutePreference
 import com.personal.campus.schedule.domain.model.GlassEffectMode
 import com.personal.campus.schedule.domain.model.ThemeMode
 import kotlinx.coroutines.flow.Flow
@@ -62,7 +63,13 @@ data class UserSettings(
     // and persistent SMS cooldown timestamp (survives screen recreation / process restart)
     val rememberAuthAccount: Boolean = false,
     val savedAuthAccount: String = "",
-    val smsCooldownUntilEpochMs: Long = 0L
+    val smsCooldownUntilEpochMs: Long = 0L,
+    // V1.4.1 Multi-source update route preference & independent last-working-route caches
+    val updateRoutePreference: UpdateRoutePreference = UpdateRoutePreference.AUTO,
+    val lastWorkingCheckRouteId: String = "",
+    val lastWorkingCheckRouteAtMs: Long = 0L,
+    val lastWorkingDownloadRouteId: String = "",
+    val lastWorkingDownloadRouteAtMs: Long = 0L
 ) {
     fun formatMinuteOfDay(minutes: Int): String {
         val clamped = minutes.coerceIn(0, 23 * 60 + 59)
@@ -119,6 +126,12 @@ class AppPreferences(private val context: Context) {
         val REMEMBER_AUTH_ACCOUNT = booleanPreferencesKey("remember_auth_account")
         val SAVED_AUTH_ACCOUNT = stringPreferencesKey("saved_auth_account")
         val SMS_COOLDOWN_UNTIL_EPOCH_MS = longPreferencesKey("sms_cooldown_until_epoch_ms")
+
+        val UPDATE_ROUTE_PREFERENCE = stringPreferencesKey("update_route_preference")
+        val LAST_WORKING_CHECK_ROUTE_ID = stringPreferencesKey("last_working_check_route_id")
+        val LAST_WORKING_CHECK_ROUTE_AT_MS = longPreferencesKey("last_working_check_route_at_ms")
+        val LAST_WORKING_DOWNLOAD_ROUTE_ID = stringPreferencesKey("last_working_download_route_id")
+        val LAST_WORKING_DOWNLOAD_ROUTE_AT_MS = longPreferencesKey("last_working_download_route_at_ms")
     }
 
     val settingsFlow: Flow<UserSettings> = context.scheduleDataStore.data.map { prefs ->
@@ -171,7 +184,12 @@ class AppPreferences(private val context: Context) {
             } else {
                 ""
             },
-            smsCooldownUntilEpochMs = prefs[Keys.SMS_COOLDOWN_UNTIL_EPOCH_MS] ?: 0L
+            smsCooldownUntilEpochMs = prefs[Keys.SMS_COOLDOWN_UNTIL_EPOCH_MS] ?: 0L,
+            updateRoutePreference = UpdateRoutePreference.fromId(prefs[Keys.UPDATE_ROUTE_PREFERENCE]),
+            lastWorkingCheckRouteId = prefs[Keys.LAST_WORKING_CHECK_ROUTE_ID].orEmpty(),
+            lastWorkingCheckRouteAtMs = prefs[Keys.LAST_WORKING_CHECK_ROUTE_AT_MS] ?: 0L,
+            lastWorkingDownloadRouteId = prefs[Keys.LAST_WORKING_DOWNLOAD_ROUTE_ID].orEmpty(),
+            lastWorkingDownloadRouteAtMs = prefs[Keys.LAST_WORKING_DOWNLOAD_ROUTE_AT_MS] ?: 0L
         )
     }
 
@@ -350,6 +368,24 @@ class AppPreferences(private val context: Context) {
             if (cooldownUntilEpochMs > current) {
                 prefs[Keys.SMS_COOLDOWN_UNTIL_EPOCH_MS] = cooldownUntilEpochMs
             }
+        }
+    }
+
+    suspend fun setUpdateRoutePreference(preference: UpdateRoutePreference) {
+        context.scheduleDataStore.edit { it[Keys.UPDATE_ROUTE_PREFERENCE] = preference.id }
+    }
+
+    suspend fun saveLastWorkingCheckRoute(routeId: String, timestampMs: Long = System.currentTimeMillis()) {
+        context.scheduleDataStore.edit {
+            it[Keys.LAST_WORKING_CHECK_ROUTE_ID] = routeId.trim()
+            it[Keys.LAST_WORKING_CHECK_ROUTE_AT_MS] = timestampMs
+        }
+    }
+
+    suspend fun saveLastWorkingDownloadRoute(routeId: String, timestampMs: Long = System.currentTimeMillis()) {
+        context.scheduleDataStore.edit {
+            it[Keys.LAST_WORKING_DOWNLOAD_ROUTE_ID] = routeId.trim()
+            it[Keys.LAST_WORKING_DOWNLOAD_ROUTE_AT_MS] = timestampMs
         }
     }
 }

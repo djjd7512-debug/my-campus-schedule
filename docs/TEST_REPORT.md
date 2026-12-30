@@ -410,3 +410,49 @@ gradle testDebugUnitTest --rerun-tasks --console=plain \
 - [ ] **⏳ 待真机验收 — 真实短信验证码提交与免手动点「教务系统」闭环**：验证原生表单提交 `phone_msg###` 后是否经 `zts.ccsut.cn` 自动衔接 `tls.ccsut.cn` 并直达 V1.3.0 L1 JSON 课表同步（不需手动点击「教务系统」）。
 - [ ] **⏳ 待真机验收 — 异常/回退场景实测**：测试故意输错验证码的原地错误提示与重试、点击「官方网页登录」备用流程、以及清除本机登录会话后断网离线查看课表与小组件。
 - [ ] **⏳ 待真机验收 — 真实手机 V1.3.0 → V1.4.0 同签名覆盖安装**：确认覆盖安装后已有 35 门课程、开学日、作息表、日历映射、提醒设置与横幅渠道无损保留。
+
+---
+
+## 17. V1.4.1 多源更新容错与液态玻璃底部导航栏 1:1 拖拽验收（已执行并通过）
+
+在独立分支 `feat/v1.4.1-update-mirror-navigation` 上基于 V1.4.0（`master @ 2617f46`）升级至 `versionCode=11 / versionName=1.4.1`（Room 数据库维持 v2 零迁移；签名证书指纹 `47a5fe21543acd9e2800f0d0e89399ffca6ad8d752955c1bdb84b8d1f7da7311` 与历史版本完全一致）。
+
+### 17.1 候选镜像实测结果与网络验证局限声明
+
+> **网络环境与局限性声明（重要）**：本次镜像探测执行于 Windows 开发宿主机，检查发现系统存在本地代理配置（`WinINET ProxyEnable=1, ProxyServer=127.0.0.1:7897`），且在 `UseProxy=False` 下直连 `api.github.com` 仍返回 HTTP 200（可能受本机透明/TUN 代理路由影响）。因此**当前开发环境无法严格模拟纯中国大陆无代理直连网络环境**；下表仅证实各候选镜像的真实 URL 拼接规则、GitHub API 支持差异、HTML 陷阱识别以及 2,100,171 B 完整 APK SHA-256 逐字节一致性，**纯国内无代理移动/校园网下的实际连通率与下载速度仍需真机验收确认**。
+
+| 候选更新源 | URL 拼接规则 | GitHub API (`latest`/`list`) | `releases.atom` | 全量 APK（2,100,171 B）与 SHA-256 校验 | V1.4.1 接入决策 |
+| --- | --- | --- | --- | --- | --- |
+| **GitHub 官方直连** | 原规范 URL | ✅ HTTP 200（567ms / 493ms） | ✅ HTTP 200 | ✅ HTTP 200（1752ms，SHA-256 匹配） | **保留（版本检测 + 下载）** |
+| **`https://edgeone.gh-proxy.com/`** | `<prefix><canonicalUrl>` | ✅ HTTP 200（1410ms / 400ms） | ✅ HTTP 200 | ✅ HTTP 200（851ms，SHA-256 匹配） | **接入（版本检测 + 下载，AUTO 默认首选镜像）** |
+| **`https://gh-proxy.com/`** | `<prefix><canonicalUrl>` | ✅ HTTP 200（656ms / 565ms） | ✅ HTTP 200（453ms） | ✅ HTTP 200（960ms，SHA-256 匹配） | **接入（版本检测 + 下载）** |
+| **`https://gh-proxy.org/`** | `<prefix><canonicalUrl>` | ✅ HTTP 200（594ms / 278ms） | ✅ HTTP 200 | ✅ HTTP 200（551ms，SHA-256 匹配） | **接入（版本检测 + 下载）** |
+| **`https://hk.gh-proxy.com/`** | `<prefix><canonicalUrl>` | ✅ HTTP 200（1186ms / 392ms） | ✅ HTTP 200 | ✅ HTTP 200（824ms，SHA-256 匹配） | **接入（版本检测 + 下载）** |
+| **`https://ghfile.geekertao.top/`** | `<prefix><canonicalUrl>` | ❌ HTTP 403（拒绝 API） | ❌ HTTP 404/530 | ✅ HTTP 200（1415ms，SHA-256 匹配） | **仅接入独立 APK 下载池（排除出检测）** |
+| **`https://gh.dpik.top/`** | `<prefix><canonicalUrl>` | ❌ HTTP 403（拒绝 API） | 未启用 | ✅ HTTP 200（4936ms，SHA-256 匹配） | **仅接入独立 APK 下载池（排除出检测）** |
+| `https://ghfast.top/` | `<prefix><canonicalUrl>` | ❌ 10s 超时 / 连接异常 | ❌ 超时 | ❌ 连接异常 | **淘汰（未接入）** |
+| `https://ghproxy.net/` | `<prefix><canonicalUrl>` | ❌ HTTP 403（屏蔽 API） | ❌ HTTP 403 | ❌ 全量下载 10s 超时 | **淘汰（未接入）** |
+| `ghproxy.cfd` / `ghproxy.link` | `<prefix><canonicalUrl>` | ❌ HTTP 200 返回 HTML 落地页 | ❌ 返回 HTML | ❌ HTTP 200 返回 HTML（非 ZIP） | **淘汰，并纳入防 HTML 陷阱单测样例** |
+
+### 17.2 自动化测试、模拟器实测与同签名升级矩阵
+
+| 类别 | 检查项 | 结果 | 实测详情 |
+| --- | --- | --- | --- |
+| JVM 单元测试 | 镜像 URL 拼接白名单与重定向 SSRF / HTTPS 防护 | **PASS** | `V141UpdateMirrorAndNavDragTest` 验证规范仓库 URL 拼接、非仓库/明文 HTTP/换行注入拦截、GitHub CDN 与镜像域 HTTPS 放行、`http://`/`127.0.0.1`/`10.*`/`192.168.*`/`169.254.*`/第三方恶意域拦截 |
+| JVM 单元测试 | 独立检测/下载线路规划与 24h 路由缓存 TTL | **PASS** | 验证仅支持下载的镜像绝不进入检测规划、检测与下载独立缓存命中优先及过期失效恢复默认、手动线路偏好严格生效 |
+| JVM 单元测试 | 并发对冲快切、API 403 → Atom 降级、HTML 陷阱/过期版本拦截 | **PASS** | 模拟官方直连挂起 4s 时对冲镜像 <1.5s 即刻胜出；模拟 API 403 限流无缝切换 `releases.atom` 解析；验证 HTML 落地页、畸形 JSON 与低于当前版本的旧版被拒绝 |
+| JVM 单元测试 | APK 多源容错下载（HTML 陷阱 → 伪造签名/篡改包 → 合法签名源） | **PASS** | 验证路线 1 HTML 拦截、路线 2 即使伪造匹配 SHA-256 但签名不符仍被拒（证明本机签名证书为最终信任锚）、路线 3 自动切源成功并清理临时文件 |
+| JVM 单元测试 | 底部导航栏 1:1 拖拽坐标映射、边界阻尼、快速变向与手势取消 | **PASS** | 覆盖 320dp@2x / 360dp@3x / 412dp@3.5x 多屏宽密度：区间内 `Δlens == Δfinger`（误差 `<0.01px`）且 `barTranslateX == 0`；越界柔和 `tanh` 阻尼；快速反向拖动、边界惯性吸附、点击切换与 `committed=false` 取消回滚 |
+| JVM 单元测试 | V1.0–V1.4.0 全量回归（含双份真实 `.xlsx` 样本） | **PASS (64/64)** | 54 项历史单测 + 10 项 V1.4.1 新增单测全部通过（0 失败，0 跳过） |
+| 模拟器仪器测试 | DataStore 线路偏好与独立检测/下载路由缓存持久化 | **PASS** | `V141EmulatorVerificationTest` 验证 `UpdateRoutePreference` 与双路由时间戳在真实 Android 15 DataStore 完整读写与规划命中 |
+| 模拟器仪器测试 | 生产传输层明文 HTTP/回环拦截 + Android 15 真实 `PackageManager` 签名容错 | **PASS** | 验证生产传输拦截明文 HTTP 与回环 SSRF；验证 3 路容错中路线 1 HTML 拦截、路线 2 损坏 ZIP 被真实 `PackageManager` 拒绝、路线 3 真实签名 APK 通过完整校验 |
+| 模拟器仪器测试 | `MainActivity` 实机触控流连续拖动、快速反向、`ACTION_CANCEL` 与点击 | **PASS** | 真实派发 `ACTION_DOWN/MOVE/UP/CANCEL` 触控序列驱动 `InteractiveLiquidGlassNavBar`，全程零崩溃、零状态卡死 |
+| 模拟器仪器测试 | V1.1.5–V1.4.0 全量历史仪器测试回归 | **PASS (26/26)** | 23 项历史仪器测试 + 3 项 V1.4.1 新增仪器测试全部通过（0 失败，0 跳过） |
+| 同签名覆盖安装与视觉实拍 | `v1.4.0 (vc=10)` → `v1.4.1 (vc=11)` 覆盖安装 + 浅/深色更新线路与拖拽中段实拍 | **PASS** | `adb install -r` 同签名直接覆盖升级成功（`UpgradeFatalCount=0`）；实拍确认深/浅色「应用更新（多源容错）」线路芯片清晰换行无遮挡、拖动中段水滴精确居中于触控点下方（1:1 跟手） |
+| Release 构建与安全审计 | `lintVitalRelease` + `assembleRelease` + `aapt2` / `apksigner` 审计 | **PASS** | `my-campus-schedule-v1.4.1-release.apk` **2,116,555 B（2.02 MB）**，SHA-256 `926177cf870965f38bdf43cd2453436f33a26392761746855d251a1dc6adcdcc`，签名指纹与 V1.4.0 完全一致（`47a5fe21...7da7311`），`HasOverlayPerm=False`，0 编译告警，0 LintVital 错误 |
+
+### 17.3 待真机验收清单
+
+- [ ] **⏳ 待真机验收 — 中国大陆纯无代理网络下的在线更新体验**：请在关闭代理的手机流量或校园网下，从已安装的 V1.4.0/V1.4.1 客户端测试「检查更新」、切换「自动选择 / EdgeOne 镜像 / gh-proxy.com / 官方直连」及 APK 下载速度与安装确认流程。
+- [ ] **⏳ 待真机验收 — 旧版 V1.4.0 客户端检测并下载安装 V1.4.1**：在已安装 V1.4.0 的真机上确认收到 V1.4.1 稳定版提示、通过五重签名校验并由系统安装器覆盖升级，升级后原有课表、开学日、作息、日历映射与设置完好留存。
+- [ ] **⏳ 待真机验收 — 真机高刷屏（90/120Hz）底部液态玻璃导航栏 1:1 拖拽手感**：慢速横向拖动观察水滴是否与手指 1:1 同步、快速来回变向、拉至左右边界弹性阻尼与松手回弹、系统边缘返回手势打断拖动（`ACTION_CANCEL`）后是否正确回原页，以及浅/深色模式玻璃通透质感。

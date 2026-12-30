@@ -16,9 +16,18 @@ object GitHubReleaseParser {
         "https://api.github.com/repos/$GITHUB_OWNER/$GITHUB_REPO/releases?per_page=10"
     const val RELEASES_WEB_URL =
         "https://github.com/$GITHUB_OWNER/$GITHUB_REPO/releases"
+    const val RELEASES_ATOM_URL =
+        "https://github.com/$GITHUB_OWNER/$GITHUB_REPO/releases.atom"
 
     private val SHA256_HEX_REGEX = Regex("""(?i)\b([0-9a-f]{64})\b""")
     private val BODY_SHA256_REGEX = Regex("""(?i)sha-?256\s*[:：=]?\s*`?([0-9a-f]{64})`?""")
+    private val ATOM_ENTRY_REGEX = Regex("""<entry>([\s\S]*?)</entry>""")
+    private val ATOM_TAG_LINK_REGEX = Regex("""href="https://github\.com/$GITHUB_OWNER/$GITHUB_REPO/releases/tag/([^"/?#]+)"""")
+    private val ATOM_TITLE_REGEX = Regex("""<title[^>]*>([\s\S]*?)</title>""")
+    private val ATOM_UPDATED_REGEX = Regex("""<updated>([^<]+)</updated>""")
+    private val ATOM_CONTENT_REGEX = Regex("""<content[^>]*>([\s\S]*?)</content>""")
+    private val APK_NAME_IN_TEXT_REGEX = Regex("""([A-Za-z0-9._-]+-release\.apk)""")
+    private val HTML_TAG_REGEX = Regex("""<[^>]+>""")
 
     fun parseSingleRelease(json: String): GitHubReleaseInfo? {
         val trimmed = json.trim()
@@ -31,6 +40,70 @@ object GitHubReleaseParser {
         if (!trimmed.startsWith("[")) return emptyList()
         val inner = extractBracketContent(trimmed, 0, '[', ']') ?: return emptyList()
         return splitTopLevelObjects(inner).mapNotNull { parseReleaseObject(it) }
+    }
+
+    /**
+     * Parses GitHub's public `releases.atom` feed as a secondary non-rate-limited fallback
+     * when unauthenticated `api.github.com` encounters HTTP 403 rate limits on shared mirror IPs.
+     *
+     * Note: Atom entries do not expose asset byte lengths (`assetSizeBytes = 0L`), while the
+     * canonical APK download URL and optional SHA-256 checksum are extracted cleanly and final
+     * install trust ALWAYS depends on [ApkVerifier]'s signing certificate & package validation.
+     */
+    fun parseReleasesAtom(atomXml: String): List<GitHubReleaseInfo> {
+        val trimmed = atomXml.trim()
+        if (!trimmed.contains("<feed") || !trimmed.contains("<entry>")) return emptyList()
+
+        return ATOM_ENTRY_REGEX.findAll(trimmed).mapNotNull { match ->
+            val entry = match.groupValues[1]
+            val tagName = ATOM_TAG_LINK_REGEX.find(entry)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+            if (tagName.isEmpty()) return@mapNotNull null
+
+            val parsedVer = SemanticVersion.parse(tagName) ?: return@mapNotNull null
+            val rawTitle = ATOM_TITLE_REGEX.find(entry)?.groupValues?.getOrNull(1)?.let(::unescapeHtmlEntities)?.trim()
+                .orEmpty().ifBlank { tagName }
+            val updated = ATOM_UPDATED_REGEX.find(entry)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+            val rawContentEncoded = ATOM_CONTENT_REGEX.find(entry)?.groupValues?.getOrNull(1).orEmpty()
+            val decodedHtml = unescapeHtmlEntities(rawContentEncoded)
+            val plainChangelog = decodedHtml
+                .replace(Regex("""(?i)<br\s*/?>"""), "\n")
+                .replace(Regex("""(?i)</(p|li|h[1-6]|div)>"""), "\n")
+                .replace(HTML_TAG_REGEX, "")
+                .replace(Regex("""\n{3,}"""), "\n\n")
+                .trim()
+
+            val versionClean = tagName.removePrefix("v").removePrefix("V")
+            val assetName = APK_NAME_IN_TEXT_REGEX.find(plainChangelog)?.groupValues?.getOrNull(1)
+                ?: "my-campus-schedule-$tagName-release.apk"
+            val downloadUrl = "$RELEASES_WEB_URL/download/$tagName/$assetName"
+            val expectedSha256 = extractSha256(null, plainChangelog)
+
+            GitHubReleaseInfo(
+                tagName = tagName,
+                versionName = versionClean,
+                releaseTitle = rawTitle,
+                changelog = plainChangelog,
+                publishedAt = updated,
+                htmlUrl = "$RELEASES_WEB_URL/tag/$tagName",
+                assetName = assetName,
+                downloadUrl = downloadUrl,
+                assetSizeBytes = 0L,
+                expectedSha256 = expectedSha256,
+                isPrerelease = parsedVer.isPreRelease,
+                isDraft = false
+            )
+        }.toList()
+    }
+
+    private fun unescapeHtmlEntities(raw: String): String {
+        return raw
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\"")
+            .replace("&#39;", "'")
+            .replace("&apos;", "'")
+            .replace("&nbsp;", " ")
+            .replace("&amp;", "&")
     }
 
     /**

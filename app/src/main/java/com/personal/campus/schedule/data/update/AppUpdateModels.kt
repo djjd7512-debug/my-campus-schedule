@@ -108,7 +108,8 @@ data class AppUpdateUiState(
     val showDialog: Boolean = false,
     val requiresInstallPermission: Boolean = false,
     val lastCheckedEpochMs: Long = 0L,
-    val isAutoDownloading: Boolean = false
+    val isAutoDownloading: Boolean = false,
+    val activeRouteLabel: String? = null
 ) {
     val downloadProgress: Float
         get() = if (totalBytes > 0L) {

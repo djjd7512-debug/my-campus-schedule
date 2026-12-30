@@ -16,6 +16,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -77,6 +79,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.personal.campus.schedule.BuildConfig
 import com.personal.campus.schedule.data.local.entity.TimeSlotEntity
 import com.personal.campus.schedule.data.update.UpdatePhase
+import com.personal.campus.schedule.data.update.UpdateRoutePreference
+import com.personal.campus.schedule.data.update.UpdateSourceRegistry
 import com.personal.campus.schedule.domain.model.GlassEffectMode
 import com.personal.campus.schedule.domain.model.ThemeMode
 import com.personal.campus.schedule.ui.FLOATING_NAV_CLEARANCE
@@ -748,12 +752,12 @@ fun SettingsScreen(
                 )
             }
 
-            // 6. V1.2.1 GitHub Online Updates
+            // 6. V1.2.1 / V1.4.1 Multi-Source GitHub Online Updates
             val updateState = state.updateState
-            SettingsGlassGroup(title = "应用更新（GitHub Releases）") {
+            SettingsGlassGroup(title = "应用更新（多源容错）") {
                 val availableRel = updateState.availableRelease
                 val updateStatusDesc = when {
-                    updateState.phase == UpdatePhase.CHECKING -> "正在连接 GitHub Releases 检查最新稳定版本…"
+                    updateState.phase == UpdatePhase.CHECKING -> updateState.statusMessage ?: "正在自动择优线路检查最新版本…"
                     availableRel != null && updateState.phase == UpdatePhase.READY_TO_INSTALL ->
                         "新版 ${availableRel.tagName} 已下载并通过完整性与签名校验，等待确认安装"
                     availableRel != null && updateState.phase == UpdatePhase.DOWNLOADING ->
@@ -761,18 +765,23 @@ fun SettingsScreen(
                     availableRel != null -> "发现新稳定版本 ${availableRel.tagName}（${availableRel.formattedSize}）"
                     !updateState.errorMessage.isNullOrBlank() -> updateState.errorMessage
                     !updateState.statusMessage.isNullOrBlank() -> updateState.statusMessage
-                    else -> "当前版本 v${BuildConfig.VERSION_NAME} · 公开源无 Token 校验"
+                    else -> "当前版本 v${BuildConfig.VERSION_NAME} · 公开源无 Token · 本机签名信任锚定"
                 }
                 Text(
                     text = updateStatusDesc,
                     style = MaterialTheme.typography.bodySmall,
-                    color = if (availableRel != null) glassColors.accent else glassColors.textSecondary
+                    color = when {
+                        !updateState.errorMessage.isNullOrBlank() && availableRel == null -> glassColors.error
+                        availableRel != null -> glassColors.accent
+                        else -> glassColors.textSecondary
+                    }
                 )
                 Spacer(modifier = Modifier.height(10.dp))
                 LiquidGlassButton(
                     text = when {
                         updateState.phase == UpdatePhase.CHECKING -> "正在检查更新…"
                         availableRel != null -> "查看并更新至 ${availableRel.tagName}"
+                        updateState.phase == UpdatePhase.ERROR -> "重新检查更新"
                         else -> "检查更新"
                     },
                     icon = Icons.Rounded.SystemUpdate,
@@ -788,6 +797,51 @@ fun SettingsScreen(
                     },
                     modifier = Modifier.fillMaxWidth()
                 )
+
+                LiquidGlassDivider(modifier = Modifier.padding(vertical = 10.dp))
+
+                Text(
+                    text = "更新线路选择",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = glassColors.textPrimary
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                val cachedCheckName = UpdateSourceRegistry.findById(settings.lastWorkingCheckRouteId)?.displayName
+                val cachedDlName = UpdateSourceRegistry.findById(settings.lastWorkingDownloadRouteId)?.displayName
+                val routeHint = buildString {
+                    append(settings.updateRoutePreference.description)
+                    if (settings.updateRoutePreference == UpdateRoutePreference.AUTO &&
+                        (!cachedCheckName.isNullOrBlank() || !cachedDlName.isNullOrBlank())
+                    ) {
+                        append("\n最近可用：")
+                        if (!cachedCheckName.isNullOrBlank()) append("检测 $cachedCheckName")
+                        if (!cachedCheckName.isNullOrBlank() && !cachedDlName.isNullOrBlank()) append(" · ")
+                        if (!cachedDlName.isNullOrBlank()) append("下载 $cachedDlName")
+                    }
+                }
+                Text(
+                    text = routeHint,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = glassColors.textSecondary
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                @OptIn(ExperimentalLayoutApi::class)
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    UpdateRoutePreference.entries.forEach { routePref ->
+                        LiquidGlassChip(
+                            text = routePref.label,
+                            selected = settings.updateRoutePreference == routePref,
+                            onClick = {
+                                viewModel.setUpdateRoutePreference(routePref)
+                                feedbackBanner = "已切换更新线路为「${routePref.label}」"
+                            }
+                        )
+                    }
+                }
 
                 LiquidGlassDivider(modifier = Modifier.padding(vertical = 10.dp))
 

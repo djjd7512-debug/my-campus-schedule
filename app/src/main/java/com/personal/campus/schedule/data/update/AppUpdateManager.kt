@@ -26,13 +26,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.io.File
-import java.io.FileOutputStream
-import java.net.HttpURLConnection
-import java.net.URL
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -43,16 +38,26 @@ enum class InstallLaunchStatus {
 }
 
 /**
- * Manages public GitHub Releases update checking (zero embedded tokens),
- * 6-hour periodic WorkManager scheduling, Wi-Fi-aware auto-downloading,
- * strict APK integrity/signature verification, and user-confirmed installation.
+ * Manages public GitHub Releases update checking & downloading (zero embedded tokens)
+ * with independent multi-source resilience for Mainland China and direct networks:
+ * - Independent Version-Check multi-source routing (hedged failover + Atom fallback on API 403)
+ * - Independent APK-Download multi-source routing (verified mirrors + independent APK mirrors + official direct)
+ * - Last-working-route caching (separate for check vs download) + user route selector
+ * - 6-hour periodic WorkManager scheduling & Wi-Fi-aware background auto-download
+ * - Strict 5-layer [ApkVerifier] anchored on the installed app's signing certificate & user-confirmed installation
  */
 class AppUpdateManager(
     private val appContext: Context,
-    private val preferences: AppPreferences
+    private val preferences: AppPreferences,
+    private val multiSourceClient: MultiSourceUpdateClient = MultiSourceUpdateClient(
+        transport = HttpUrlConnectionUpdateTransport(
+            userAgent = "MyCampusSchedule/${BuildConfig.VERSION_NAME}"
+        )
+    )
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val checkInFlight = AtomicBoolean(false)
+    private val downloadLock = Any()
     private var downloadJob: Job? = null
 
     private val _uiState = MutableStateFlow(
@@ -63,10 +68,6 @@ class AppUpdateManager(
     companion object {
         private const val PERIODIC_UPDATE_WORK_NAME = "campus_schedule_github_update_check"
         private const val UPDATE_CACHE_SUBDIR = "updates"
-        private const val CONNECT_TIMEOUT_MS = 10_000
-        private const val READ_TIMEOUT_MS = 20_000
-        private const val MAX_APK_BYTES = 80L * 1024L * 1024L
-        private const val MAX_REDIRECTS = 5
     }
 
     fun getUpdatesDir(): File = File(appContext.cacheDir, UPDATE_CACHE_SUBDIR).apply { mkdirs() }
@@ -119,8 +120,8 @@ class AppUpdateManager(
     }
 
     /**
-     * Checks public GitHub Releases (`latest` + fallback list) with zero auth token.
-     * Safe under offline / timeout / rate-limit conditions.
+     * Checks public GitHub Releases via independent multi-source version-check routes
+     * with zero embedded tokens and zero personal data transmitted.
      */
     suspend fun checkForUpdatesSuspend(
         manual: Boolean,
@@ -130,22 +131,57 @@ class AppUpdateManager(
             return _uiState.value.availableRelease
         }
         val settings = preferences.getSnapshot()
+        val plannedRoutes = UpdateSourceRegistry.planVersionCheckRoutes(
+            preference = settings.updateRoutePreference,
+            lastWorkingCheckRouteId = settings.lastWorkingCheckRouteId,
+            lastWorkingCheckAtMs = settings.lastWorkingCheckRouteAtMs
+        )
         if (manual) {
+            val routeHint = if (settings.updateRoutePreference == UpdateRoutePreference.AUTO) {
+                "正在自动择优线路检查最新版本…"
+            } else {
+                "正在通过 ${settings.updateRoutePreference.label} 检查最新版本…"
+            }
             _uiState.update {
                 it.copy(
                     phase = UpdatePhase.CHECKING,
-                    statusMessage = "正在从 GitHub Releases 检查最新稳定版本…",
+                    statusMessage = routeHint,
                     errorMessage = null
                 )
             }
         }
         return try {
-            val releases = fetchPublicGitHubReleases()
+            val outcome = multiSourceClient.fetchReleasesWithFailover(
+                plannedRoutes = plannedRoutes,
+                enableHedgedRace = settings.updateRoutePreference == UpdateRoutePreference.AUTO
+            )
             val nowMs = System.currentTimeMillis()
             preferences.setLastUpdateCheckEpochMs(nowMs)
 
+            if (!outcome.isSuccess) {
+                if (manual) {
+                    _uiState.update {
+                        it.copy(
+                            phase = UpdatePhase.ERROR,
+                            errorMessage = outcome.errorSummary ?: "网络暂不可用，检查更新失败（不影响日常离线使用）",
+                            statusMessage = null,
+                            lastCheckedEpochMs = nowMs
+                        )
+                    }
+                }
+                return null
+            }
+
+            val winningNode = outcome.winningNode!!
+            preferences.saveLastWorkingCheckRoute(winningNode.id, nowMs)
+            val routeLabel = if (outcome.usedAtomFallback) {
+                "${winningNode.displayName}（Atom 备用通道）"
+            } else {
+                winningNode.displayName
+            }
+
             val newest = GitHubReleaseParser.selectNewestStableUpdate(
-                releases = releases,
+                releases = outcome.releases,
                 currentVersionName = BuildConfig.VERSION_NAME,
                 skippedTag = settings.skippedUpdateTag,
                 ignoreSkipped = manual
@@ -158,14 +194,16 @@ class AppUpdateManager(
                         phase = if (manual) UpdatePhase.UP_TO_DATE else UpdatePhase.IDLE,
                         availableRelease = null,
                         verifiedApkPath = null,
-                        statusMessage = if (manual) "当前已是最新稳定版本（v${BuildConfig.VERSION_NAME}）" else null,
+                        statusMessage = if (manual) {
+                            "当前已是最新稳定版本（v${BuildConfig.VERSION_NAME} · $routeLabel）"
+                        } else null,
                         errorMessage = null,
-                        lastCheckedEpochMs = nowMs
+                        lastCheckedEpochMs = nowMs,
+                        activeRouteLabel = routeLabel
                     )
                 }
                 null
             } else {
-                // Check if this exact release APK is already downloaded & verified on disk
                 val cachedApk = targetApkFile(newest.tagName)
                 val cachedVerify = if (cachedApk.exists()) {
                     ApkVerifier.verifyApkForInstall(
@@ -177,6 +215,9 @@ class AppUpdateManager(
                 } else null
 
                 val alreadyVerified = cachedVerify?.isValid == true
+                if (!alreadyVerified && cachedApk.exists()) {
+                    cachedApk.delete()
+                }
                 _uiState.update {
                     it.copy(
                         phase = if (alreadyVerified) UpdatePhase.READY_TO_INSTALL else UpdatePhase.UPDATE_AVAILABLE,
@@ -188,17 +229,17 @@ class AppUpdateManager(
                         statusMessage = if (alreadyVerified) {
                             "安装包已就绪并通过完整性与签名校验，点击确认安装"
                         } else {
-                            "发现新稳定版本 ${newest.tagName}"
+                            "发现新稳定版本 ${newest.tagName}（来源：$routeLabel）"
                         },
                         errorMessage = null,
                         showDialog = showDialogOnNew || it.showDialog,
                         requiresInstallPermission = !canRequestPackageInstalls(),
                         lastCheckedEpochMs = nowMs,
-                        isAutoDownloading = false
+                        isAutoDownloading = false,
+                        activeRouteLabel = routeLabel
                     )
                 }
 
-                // Post heads-up system banner notification (deduped per version tag)
                 if (!manual || settings.lastNotifiedUpdateTag != newest.tagName) {
                     val posted = ReminderNotificationHelper.postAppUpdateBanner(
                         context = appContext,
@@ -212,7 +253,6 @@ class AppUpdateManager(
                     }
                 }
 
-                // Auto-download in background ONLY if not already verified and Wi-Fi policy allows
                 if (!alreadyVerified && shouldAutoDownloadNow(settings.wifiOnlyAutoDownload)) {
                     startDownloadAndVerify(newest, userInitiated = false)
                 }
@@ -221,16 +261,11 @@ class AppUpdateManager(
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {
-            val friendly = when {
-                t.message?.contains("403") == true -> "GitHub API 访问频率受限，请稍后再试"
-                t.message?.contains("404") == true -> "暂未获取到公开正式发布版本"
-                else -> "网络暂不可用，检查更新失败（不影响日常离线使用）"
-            }
             if (manual) {
                 _uiState.update {
                     it.copy(
                         phase = UpdatePhase.ERROR,
-                        errorMessage = friendly,
+                        errorMessage = "检查更新异常：${t.message ?: "请检查网络后重试"}",
                         statusMessage = null
                     )
                 }
@@ -242,152 +277,188 @@ class AppUpdateManager(
     }
 
     fun startDownloadAndVerify(release: GitHubReleaseInfo, userInitiated: Boolean = true) {
-        // Avoid duplicate concurrent download for the same release
-        if (downloadJob?.isActive == true && _uiState.value.availableRelease?.tagName == release.tagName) {
-            if (userInitiated) {
-                _uiState.update { it.copy(showDialog = true) }
-            }
-            return
-        }
-
-        val cached = targetApkFile(release.tagName)
-        if (cached.exists()) {
-            val verify = ApkVerifier.verifyApkForInstall(
-                context = appContext,
-                apkFile = cached,
-                expectedSizeBytes = release.assetSizeBytes,
-                expectedSha256 = release.expectedSha256
-            )
-            if (verify.isValid) {
-                _uiState.update {
-                    it.copy(
-                        phase = UpdatePhase.READY_TO_INSTALL,
-                        availableRelease = release,
-                        downloadedBytes = cached.length(),
-                        totalBytes = release.assetSizeBytes.coerceAtLeast(cached.length()),
-                        verifiedApkPath = cached.absolutePath,
-                        verifiedSha256 = verify.computedSha256,
-                        statusMessage = "已通过完整性、包名、版本号与签名校验，等待您确认安装",
-                        errorMessage = null,
-                        showDialog = if (userInitiated) true else it.showDialog,
-                        requiresInstallPermission = !canRequestPackageInstalls(),
-                        isAutoDownloading = false
-                    )
+        synchronized(downloadLock) {
+            // Prevent concurrent duplicate download jobs for the same release
+            if (downloadJob?.isActive == true && _uiState.value.availableRelease?.tagName == release.tagName) {
+                if (userInitiated) {
+                    _uiState.update { it.copy(showDialog = true) }
                 }
                 return
-            } else {
-                cached.delete()
-            }
-        }
-
-        downloadJob?.cancel()
-        downloadJob = scope.launch {
-            val tmpFile = File(getUpdatesDir(), "${safeFileToken(release.tagName)}.apk.tmp")
-            val finalFile = targetApkFile(release.tagName)
-            _uiState.update {
-                it.copy(
-                    phase = UpdatePhase.DOWNLOADING,
-                    availableRelease = release,
-                    downloadedBytes = 0L,
-                    totalBytes = release.assetSizeBytes,
-                    verifiedApkPath = null,
-                    verifiedSha256 = null,
-                    statusMessage = if (userInitiated) "正在下载 ${release.tagName} 安装包…" else "Wi-Fi 环境下正在后台下载新版本…",
-                    errorMessage = null,
-                    showDialog = if (userInitiated) true else it.showDialog,
-                    isAutoDownloading = !userInitiated
-                )
             }
 
-            try {
-                downloadHttpsFileWithProgress(
-                    urlStr = release.downloadUrl,
-                    destFile = tmpFile,
-                    expectedBytes = release.assetSizeBytes
-                ) { downloaded, total ->
-                    _uiState.update {
-                        it.copy(
-                            downloadedBytes = downloaded,
-                            totalBytes = if (total > 0L) total else release.assetSizeBytes
-                        )
-                    }
-                }
-
-                _uiState.update {
-                    it.copy(
-                        phase = UpdatePhase.VERIFYING,
-                        statusMessage = "正在校验 APK 完整性、包名、版本号与数字签名…"
-                    )
-                }
-
-                val verification = ApkVerifier.verifyApkForInstall(
+            val cached = targetApkFile(release.tagName)
+            if (cached.exists()) {
+                val verify = ApkVerifier.verifyApkForInstall(
                     context = appContext,
-                    apkFile = tmpFile,
+                    apkFile = cached,
                     expectedSizeBytes = release.assetSizeBytes,
                     expectedSha256 = release.expectedSha256
                 )
-                if (!verification.isValid) {
-                    tmpFile.delete()
+                if (verify.isValid) {
                     _uiState.update {
                         it.copy(
-                            phase = UpdatePhase.ERROR,
-                            errorMessage = verification.errorMessage ?: "APK 安全校验未通过，已自动删除异常文件",
-                            statusMessage = null,
+                            phase = UpdatePhase.READY_TO_INSTALL,
+                            availableRelease = release,
+                            downloadedBytes = cached.length(),
+                            totalBytes = release.assetSizeBytes.coerceAtLeast(cached.length()),
+                            verifiedApkPath = cached.absolutePath,
+                            verifiedSha256 = verify.computedSha256,
+                            statusMessage = "已通过完整性、包名、版本号与签名校验，等待您确认安装",
+                            errorMessage = null,
+                            showDialog = if (userInitiated) true else it.showDialog,
+                            requiresInstallPermission = !canRequestPackageInstalls(),
                             isAutoDownloading = false
                         )
                     }
-                    return@launch
+                    return
+                } else {
+                    cached.delete()
                 }
+            }
 
-                if (finalFile.exists()) finalFile.delete()
-                if (!tmpFile.renameTo(finalFile)) {
-                    tmpFile.copyTo(finalFile, overwrite = true)
-                    tmpFile.delete()
-                }
-                cleanupObsoleteApks(keepFileName = finalFile.name)
+            downloadJob?.cancel()
+            downloadJob = scope.launch {
+                val tmpFile = File(getUpdatesDir(), "${safeFileToken(release.tagName)}.apk.tmp")
+                val finalFile = targetApkFile(release.tagName)
+                val settings = preferences.getSnapshot()
+                val plannedDownloadRoutes = UpdateSourceRegistry.planApkDownloadRoutes(
+                    preference = settings.updateRoutePreference,
+                    lastWorkingDownloadRouteId = settings.lastWorkingDownloadRouteId,
+                    lastWorkingDownloadAtMs = settings.lastWorkingDownloadRouteAtMs,
+                    lastWorkingCheckRouteId = settings.lastWorkingCheckRouteId
+                )
 
                 _uiState.update {
                     it.copy(
-                        phase = UpdatePhase.READY_TO_INSTALL,
+                        phase = UpdatePhase.DOWNLOADING,
                         availableRelease = release,
-                        downloadedBytes = finalFile.length(),
-                        totalBytes = release.assetSizeBytes.coerceAtLeast(finalFile.length()),
-                        verifiedApkPath = finalFile.absolutePath,
-                        verifiedSha256 = verification.computedSha256,
-                        statusMessage = "校验通过（包名、版本号与数字签名一致），请点击确认安装",
-                        errorMessage = null,
-                        requiresInstallPermission = !canRequestPackageInstalls(),
-                        isAutoDownloading = false
-                    )
-                }
-            } catch (ce: CancellationException) {
-                tmpFile.delete()
-                _uiState.update {
-                    it.copy(
-                        phase = UpdatePhase.UPDATE_AVAILABLE,
                         downloadedBytes = 0L,
-                        statusMessage = "已取消下载",
-                        isAutoDownloading = false
+                        totalBytes = release.assetSizeBytes,
+                        verifiedApkPath = null,
+                        verifiedSha256 = null,
+                        statusMessage = if (userInitiated) "正在选择高速线路下载 ${release.tagName}…" else "Wi-Fi 环境下正在后台下载新版本…",
+                        errorMessage = null,
+                        showDialog = if (userInitiated) true else it.showDialog,
+                        isAutoDownloading = !userInitiated
                     )
                 }
-                throw ce
-            } catch (t: Throwable) {
-                tmpFile.delete()
-                _uiState.update {
-                    it.copy(
-                        phase = if (userInitiated) UpdatePhase.ERROR else UpdatePhase.UPDATE_AVAILABLE,
-                        errorMessage = if (userInitiated) "下载失败：${t.message ?: "网络连接中断"}" else null,
-                        statusMessage = if (userInitiated) null else "发现新稳定版本 ${release.tagName}",
-                        isAutoDownloading = false
+
+                try {
+                    val outcome = multiSourceClient.downloadAndVerifyWithFailover(
+                        release = release,
+                        plannedRoutes = plannedDownloadRoutes,
+                        tmpFile = tmpFile,
+                        verifyApk = { file ->
+                            _uiState.update {
+                                it.copy(
+                                    phase = UpdatePhase.VERIFYING,
+                                    statusMessage = "正在校验 APK 完整性、包名、版本号与数字签名…"
+                                )
+                            }
+                            ApkVerifier.verifyApkForInstall(
+                                context = appContext,
+                                apkFile = file,
+                                expectedSizeBytes = release.assetSizeBytes,
+                                expectedSha256 = release.expectedSha256
+                            )
+                        },
+                        onRouteAttempt = { node, idx, total ->
+                            _uiState.update {
+                                it.copy(
+                                    phase = UpdatePhase.DOWNLOADING,
+                                    downloadedBytes = 0L,
+                                    totalBytes = release.assetSizeBytes,
+                                    activeRouteLabel = node.displayName,
+                                    statusMessage = if (total > 1) {
+                                        "正在通过 ${node.displayName} 下载（线路 $idx/$total）…"
+                                    } else {
+                                        "正在通过 ${node.displayName} 下载…"
+                                    }
+                                )
+                            }
+                        },
+                        onProgress = { downloaded, total ->
+                            _uiState.update {
+                                it.copy(
+                                    downloadedBytes = downloaded,
+                                    totalBytes = if (total > 0L) total else release.assetSizeBytes
+                                )
+                            }
+                        }
                     )
+
+                    if (!outcome.isSuccess) {
+                        tmpFile.delete()
+                        _uiState.update {
+                            it.copy(
+                                phase = if (userInitiated) UpdatePhase.ERROR else UpdatePhase.UPDATE_AVAILABLE,
+                                errorMessage = if (userInitiated) {
+                                    outcome.errorSummary ?: "下载或安全校验失败，请重试或切换更新线路"
+                                } else null,
+                                statusMessage = if (userInitiated) null else "发现新稳定版本 ${release.tagName}",
+                                isAutoDownloading = false
+                            )
+                        }
+                        return@launch
+                    }
+
+                    val winningNode = outcome.winningNode!!
+                    val verification = outcome.verification!!
+                    preferences.saveLastWorkingDownloadRoute(winningNode.id)
+
+                    if (finalFile.exists()) finalFile.delete()
+                    if (!tmpFile.renameTo(finalFile)) {
+                        tmpFile.copyTo(finalFile, overwrite = true)
+                        tmpFile.delete()
+                    }
+                    cleanupObsoleteApks(keepFileName = finalFile.name)
+
+                    _uiState.update {
+                        it.copy(
+                            phase = UpdatePhase.READY_TO_INSTALL,
+                            availableRelease = release,
+                            downloadedBytes = finalFile.length(),
+                            totalBytes = release.assetSizeBytes.coerceAtLeast(finalFile.length()),
+                            verifiedApkPath = finalFile.absolutePath,
+                            verifiedSha256 = verification.computedSha256,
+                            statusMessage = "已通过 ${winningNode.displayName} 下载并完成签名校验，请点击确认安装",
+                            errorMessage = null,
+                            requiresInstallPermission = !canRequestPackageInstalls(),
+                            isAutoDownloading = false,
+                            activeRouteLabel = winningNode.displayName
+                        )
+                    }
+                } catch (ce: CancellationException) {
+                    tmpFile.delete()
+                    _uiState.update {
+                        it.copy(
+                            phase = UpdatePhase.UPDATE_AVAILABLE,
+                            downloadedBytes = 0L,
+                            statusMessage = "已取消下载",
+                            isAutoDownloading = false
+                        )
+                    }
+                    throw ce
+                } catch (t: Throwable) {
+                    tmpFile.delete()
+                    _uiState.update {
+                        it.copy(
+                            phase = if (userInitiated) UpdatePhase.ERROR else UpdatePhase.UPDATE_AVAILABLE,
+                            errorMessage = if (userInitiated) "下载失败：${t.message ?: "网络连接中断"}" else null,
+                            statusMessage = if (userInitiated) null else "发现新稳定版本 ${release.tagName}",
+                            isAutoDownloading = false
+                        )
+                    }
                 }
             }
         }
     }
 
     fun cancelDownload() {
-        downloadJob?.cancel()
-        downloadJob = null
+        synchronized(downloadLock) {
+            downloadJob?.cancel()
+            downloadJob = null
+        }
     }
 
     fun canRequestPackageInstalls(): Boolean {
@@ -540,116 +611,6 @@ class AppUpdateManager(
             if (keepFileName == null || f.name != keepFileName) {
                 runCatching { f.delete() }
             }
-        }
-    }
-
-    private fun fetchPublicGitHubReleases(): List<GitHubReleaseInfo> {
-        // Prefer /releases/latest (single lightweight response); fall back to /releases?per_page=10
-        val latestBody = runCatching { httpGetUtf8(GitHubReleaseParser.LATEST_RELEASE_API_URL) }.getOrNull()
-        val latestSingle = latestBody?.let { GitHubReleaseParser.parseSingleRelease(it) }
-        if (latestSingle != null && !latestSingle.isDraft && !latestSingle.isPrerelease) {
-            return listOf(latestSingle)
-        }
-        val listBody = httpGetUtf8(GitHubReleaseParser.RELEASES_LIST_API_URL)
-        return GitHubReleaseParser.parseReleaseList(listBody)
-    }
-
-    private fun httpGetUtf8(urlStr: String): String {
-        require(urlStr.startsWith("https://", ignoreCase = true)) { "仅允许 HTTPS 请求" }
-        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
-            connectTimeout = CONNECT_TIMEOUT_MS
-            readTimeout = READ_TIMEOUT_MS
-            instanceFollowRedirects = true
-            setRequestProperty("Accept", "application/vnd.github+json")
-            setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
-            setRequestProperty("User-Agent", "MyCampusSchedule/${BuildConfig.VERSION_NAME}")
-        }
-        return try {
-            val code = conn.responseCode
-            if (code !in 200..299) {
-                throw IllegalStateException("GitHub API HTTP $code")
-            }
-            conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-        } finally {
-            conn.disconnect()
-        }
-    }
-
-    private suspend fun downloadHttpsFileWithProgress(
-        urlStr: String,
-        destFile: File,
-        expectedBytes: Long,
-        onProgress: (downloaded: Long, total: Long) -> Unit
-    ) = withContext(Dispatchers.IO) {
-        var currentUrl = urlStr
-        var redirects = 0
-        var conn: HttpURLConnection? = null
-        try {
-            while (true) {
-                require(currentUrl.startsWith("https://", ignoreCase = true)) {
-                    "仅允许通过 HTTPS 下载安装包"
-                }
-                val c = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
-                    requestMethod = "GET"
-                    connectTimeout = CONNECT_TIMEOUT_MS
-                    readTimeout = READ_TIMEOUT_MS
-                    instanceFollowRedirects = false
-                    setRequestProperty("Accept", "application/octet-stream")
-                    setRequestProperty("User-Agent", "MyCampusSchedule/${BuildConfig.VERSION_NAME}")
-                }
-                val code = c.responseCode
-                if (code in 300..399) {
-                    val loc = c.getHeaderField("Location")
-                    c.disconnect()
-                    if (loc.isNullOrBlank() || redirects >= MAX_REDIRECTS) {
-                        throw IllegalStateException("下载重定向次数过多")
-                    }
-                    currentUrl = URL(URL(currentUrl), loc).toString()
-                    redirects++
-                    continue
-                }
-                if (code !in 200..299) {
-                    c.disconnect()
-                    throw IllegalStateException("服务器返回 HTTP $code")
-                }
-                conn = c
-                break
-            }
-
-            val activeConn = conn!!
-            val contentLen = activeConn.contentLengthLong.takeIf { it > 0L } ?: expectedBytes
-            if (contentLen > MAX_APK_BYTES) {
-                throw IllegalStateException("安装包体积超出安全限制")
-            }
-
-            destFile.parentFile?.mkdirs()
-            var downloaded = 0L
-            var lastReportedAt = 0L
-            activeConn.inputStream.use { input ->
-                FileOutputStream(destFile).use { output ->
-                    val buf = ByteArray(16 * 1024)
-                    while (true) {
-                        if (!isActive) throw CancellationException("Download cancelled")
-                        val n = input.read(buf)
-                        if (n <= 0) break
-                        downloaded += n
-                        if (downloaded > MAX_APK_BYTES) {
-                            throw IllegalStateException("安装包体积超出安全限制")
-                        }
-                        output.write(buf, 0, n)
-                        val now = System.currentTimeMillis()
-                        if (now - lastReportedAt >= 120L || (contentLen > 0L && downloaded >= contentLen)) {
-                            lastReportedAt = now
-                            onProgress(downloaded, contentLen)
-                        }
-                    }
-                    output.flush()
-                }
-            }
-            onProgress(downloaded, if (contentLen > 0L) contentLen else downloaded)
-        } finally {
-            conn?.disconnect()
         }
     }
 }

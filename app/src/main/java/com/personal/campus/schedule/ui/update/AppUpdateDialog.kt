@@ -100,6 +100,13 @@ fun AppUpdateDialog(
                     style = MaterialTheme.typography.labelSmall,
                     color = glassColors.textSecondary
                 )
+                state.activeRouteLabel?.takeIf { it.isNotBlank() }?.let { routeLabel ->
+                    Text(
+                        text = "当前线路：$routeLabel",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = glassColors.accent
+                    )
+                }
             }
         },
         content = {
@@ -152,11 +159,24 @@ fun AppUpdateDialog(
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
                                     val pct = (state.downloadProgress * 100f).toInt().coerceIn(0, 100)
-                                    Text(
-                                        text = "下载中 ${formatByteSize(state.downloadedBytes)} / ${formatByteSize(state.totalBytes)} ($pct%)",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = glassColors.textPrimary
-                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = if (state.totalBytes > 0L) {
+                                                "下载中 ${formatByteSize(state.downloadedBytes)} / ${formatByteSize(state.totalBytes)} ($pct%)"
+                                            } else {
+                                                "下载中 ${formatByteSize(state.downloadedBytes)}"
+                                            },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = glassColors.textPrimary
+                                        )
+                                        state.statusMessage?.takeIf { it.isNotBlank() }?.let { msg ->
+                                            Text(
+                                                text = msg,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = glassColors.textSecondary
+                                            )
+                                        }
+                                    }
                                     LiquidGlassChip(
                                         text = "取消",
                                         leadingIcon = Icons.Rounded.Close,
@@ -292,7 +312,7 @@ fun AppUpdateDialog(
                                 modifier = Modifier.size(14.dp)
                             )
                             Text(
-                                text = "下载后将自动校验 SHA-256、包名与签名，安装须经您手动确认",
+                                text = "多源容错下载后将自动校验包名、版本号、SHA-256 与本机数字签名，安装须经您确认",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = glassColors.textSecondary
                             )

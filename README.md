@@ -1,4 +1,4 @@
-# 我的课表（MyCampusSchedule V1.4.0 · 原生身份认证与 L1 极速同步）
+# 我的课表（MyCampusSchedule V1.4.1 · 多源在线更新容错与液态玻璃 1:1 拖拽精修）
 
 一款面向**长沙工业学院**学生的原生离线优先 Android 课表与校园生活助手应用，采用 **Kotlin + Jetpack Compose + 自研 Liquid Glass 设计系统 + Room + DataStore + CalendarContract + WorkManager** 独立构建。
 
@@ -14,9 +14,18 @@
 
 感谢原项目作者的开发工作，为本项目提供了宝贵的思路与参考。
 
-## 核心特性（V1.4.0）
+## 核心特性（V1.4.1）
 
-- **原生液态玻璃统一身份认证与登录体验优化（V1.4.0 新增）**：
+- **GitHub 在线更新多源容错与线路选择（V1.4.1 新增）**：
+  - **版本检测与 APK 下载独立多源容错**：保留 GitHub 官方直连，并经实测接入 `edgeone.gh-proxy.com`、`gh-proxy.com`、`gh-proxy.org`、`hk.gh-proxy.com`（同时支持 API/Atom 检测与全量 APK SHA-256 一致下载）及独立第三方 APK 下载备用源 `ghfile.geekertao.top`、`gh.dpik.top`（仅用于 APK 下载，绝不误用于 GitHub API 检测）；
+  - **自动择优、并发对冲与最近可用线路缓存**：默认「自动选择」零手动配置；版本检测采用分波并发对冲（Hedged Race）与紧凑超时（单路由连接 3.5s / 读取 5s / 总超时 18s），避免国内无代理环境下苦等官方直连长时间超时；API 遇共享 IP HTTP 403 限流时自动降级至 `releases.atom` 备用通道；下载遇 HTML 落地页陷阱或残缺包在首块即拦截并自动切换下一线路；
+  - **安全信任边界不降级**：完整保留五重校验（体积 + ZIP/APK 结构 + SHA-256 + 包名 + 防降级版本号 + **本机已安装数字签名 SHA-256 一致性**），**绝不以镜像提供的 SHA-256 作为唯一信任依据**，严格校验 HTTPS 重定向、封禁回环/私网 SSRF 与 80MB 体积上限，且绝不向任何镜像发送教务账号、Cookie、Token 或个人信息；
+  - 设置页新增「更新线路选择」（自动选择 / 官方直连 / EdgeOne 镜像 / gh-proxy.com / gh-proxy.org / HK 节点），并完整保留 Wi-Fi 自动预下载、每 6 小时周期检测、跳过版本与用户确认安装。
+- **Liquid Glass 底部导航栏 1:1 实时跟手拖动修复（V1.4.1 新增）**：
+  - 根治 V1.4.0 拖动水滴滑块明显落后于手指的两大核心原因：消除拖拽帧内反复取消并零初速重启 `Animatable.animateTo()` 造成的持续滞后，以及 `.pointerInput` 置于 `.graphicsLayer` 之后引起的坐标系平移/缩放反馈畸变；
+  - 拖拽期间采用纯 Draw 阶段浮点状态（零重组、零每帧协程风暴）实现正常导航栏区间内严格 **1:1 像素级跟手**；仅在越过左右边界时触发柔和 `tanh` 橡皮筋阻尼与胶囊弹性拉伸；松手采用自然速度衔接弹簧吸附，支持快速拖动、反向拖动、手势取消（`ACTION_CANCEL`）回弹恢复与普通点击切换。
+
+- **原生液态玻璃统一身份认证与登录体验优化（V1.4.0）**：
   - **原创 Liquid Glass 原生短信登录界面（完整深/浅色适配）**：展示学校身份认证说明、12 位学号/11 位手机号与 6 位短信验证码输入、持久化 60 秒获取验证码倒计时、「记住账号（仅学号/手机号，默认关闭，绝不保存密码和验证码）」复选框、「登录并同步课表」主操作及清晰的异常/频控状态提示；
   - **合规混合会话引擎（零网关协议伪造）**：后台由官方 Chromium WebView 静默承载标准 CAS/aTrust 跳转，在 `https://auth.ccsut.cn` 同源触发短信发码与标准顶层表单提交，**不模拟或伪造深信服 `reportEnv`/`deviceId` 非公开网关协议**；
   - **安全验证原地无缝衔接与备用回退**：遇到滑块（`TAC`）、图形验证码、强制改密或原生发码受限（HTTP 403/404）时，**绝不绕过安全验证**，立即原地平滑显露已加载好的官方 WebView 完成认证；永久保留「官方网页登录」与「本地 Excel 导入」备用入口；
@@ -98,7 +107,7 @@ app/
       importer/       # .xlsx / .xls 读取器、长沙工业学院课表解析器、L1 同源 JSON 脚本与三级容错同步状态机
       preferences/    # DataStore 设置存储（主题、日历联动、智能提醒、横幅控制与在线更新配置）
       repository/     # ScheduleRepository（事务写盘、非破坏性编辑、导入去重提交、日历映射维护）
-      update/         # GitHubReleaseParser / ApkVerifier / AppUpdateManager / UpdateCheckWorker
+      update/         # UpdateSourceConfig / MultiSourceUpdateClient / GitHubReleaseParser / ApkVerifier / AppUpdateManager / UpdateCheckWorker
     domain/
       calendar/       # ChineseLunarCalendar（1900-2100 农历/闰月/二十四节气）& FestivalCatalog（节日目录与系统去重融合）
       care/           # CareMessageEngine（13 类场景多套本地原创人文关怀文案与庄重纪念日语气控制）
@@ -113,7 +122,7 @@ app/
       importer/     # SAF 文件选择、导入预览页与教务在线同步 WebView 统一宿主
       settings/       # 学期/作息/系统日历/智能提醒/在线更新/液态玻璃设置页
       update/         # Liquid Glass 在线更新弹窗（版本对比、日志、进度、校验与确认安装）
-      components/     # 统一 Liquid Glass 玻璃容器、胶囊按钮、弹性拖动导航栏与弹窗
+      components/     # 统一 Liquid Glass 玻璃容器、胶囊按钮、1:1 直追弹性拖动导航栏（LiquidNavDragMath）与弹窗
       theme/          # Liquid Glass 浅/深色配色、硬件模糊分级策略与低饱和度色板
     widget/           # 小/中尺寸桌面小组件与跨日刷新接收器
     util/             # WeekMaskUtils / DateTimeUtils

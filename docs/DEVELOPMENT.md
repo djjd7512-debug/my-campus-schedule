@@ -222,3 +222,39 @@ V1.4.0 在**零重写 V1.3.0 数据同步层**、**零修改 Room v2 数据库�
 ### 13.3 尚未实测确认的认证接口声明
 
 - `POST https://auth.ccsut.cn/backstage/auth/verificationCode/sendCode` 与 `POST https://auth.ccsut.cn/backstage/cas/login`（`password=phone_msg###...`）的协议格式来自对既有 APK 的静态分析；开发阶段仅使用本地模拟数据与模拟器 WebView 拦截完成自动化验证，**未对学校服务器发起任何未授权请求**，真实可用性、风控/滑块触发条件以本人账号真机验收为准。
+
+---
+
+## 14. V1.4.1 多源更新容错与液态玻璃底部导航栏 1:1 拖拽架构
+
+V1.4.1 严格聚焦两项核心稳定性与交互修复（`versionCode=11` / `versionName=1.4.1`，Room 数据库保持 v2 零迁移，不改动 V1.4.0 已验证的原生认证、L1/L2/L3 同步、日历联动、提醒横幅及小组件核心逻辑）。
+
+### 14.1 GitHub 在线更新独立多源容错架构
+
+1. **能力解耦注册表与线路规划器（`data/update/UpdateSourceConfig.kt`）**：
+   - 将每个节点拆分为独立能力位：`supportsApiJson`、`supportsReleasesAtom`、`supportsApkDownload`；
+   - 基于实测结果（2026-12-30）严格分级接入：
+     - **全能力节点（版本检测 + APK 下载）**：`OFFICIAL`（直连）、`EDGEONE_GH_PROXY`（`https://edgeone.gh-proxy.com/`）、`GH_PROXY_COM`（`https://gh-proxy.com/`）、`GH_PROXY_ORG`（`https://gh-proxy.org/`）、`HK_GH_PROXY`（`https://hk.gh-proxy.com/`）；
+     - **独立第三方 APK 下载节点（仅限下载，严禁用于 API 检测）**：`GHFILE_GEEKERTAO`（`https://ghfile.geekertao.top/`）、`GH_DPIK_TOP`（`https://gh.dpik.top/`）；
+     - **实测淘汰节点**：`ghfast.top`（实测全部超时/连接异常）、`ghproxy.net`（API 返回 HTTP 403，完整 APK 下载 10s 超时）、`ghproxy.cfd` / `ghproxy.link`（HTTP 200 返回 HTML 落地页而非 JSON/APK）。
+   - 统一拼接规则与白名单校验：`buildRequestUrl()` 强制目标规范 URL 必须属于 `https://api.github.com/repos/djjd7512-debug/my-campus-schedule/` 或 `https://github.com/djjd7512-debug/my-campus-schedule/`，拒绝其他仓库、明文 HTTP 或注入字符；
+   - `isAllowedRedirectUrl()` 强制 HTTPS、拦截回环/RFC1918/链路本地私网 IP（防 SSRF），仅放行 GitHub CDN 域与当前镜像根域；
+   - 版本检测与 APK 下载各自独立持久化 24h TTL 最近可用线路缓存（`last_working_check_route_id` / `last_working_download_route_id`），并在设置页提供 `UpdateRoutePreference` 线路切换芯片组。
+
+2. **多源容错协调器与安全传输层（`data/update/MultiSourceUpdateClient.kt`）**：
+   - **版本检测分波并发对冲（Hedged Race）**：在 `AUTO` 模式下，第一波取前 3 条规划路线以 `450ms` 阶梯错峰并发请求，任一线路率先返回有效 Release 即刻胜出并取消其余慢速请求，彻底消除国内网络等待官方直连超时后才切镜像的卡顿；单路由超时 `3.5s` 连接 / `5s` 读取，总任务超时上限 `18s`；
+   - **API 403 限流降级 `releases.atom`**：当共享镜像 IP 触发 GitHub 未认证 `api.github.com` 60 次/小时限流（HTTP 403）时，自动请求同一镜像的 `releases.atom` 并由 `GitHubReleaseParser.parseReleasesAtom()` 解析最新稳定版标签、更新日志、APK 下载地址与可选 SHA-256；
+   - **APK 下载早筛与加密签名锚定**：单路由超时 `5s` 连接 / `12s` 读取，总任务上限 `90s`；在字节 0 立即拦截 `text/html` / `application/json` 等非二进制 `Content-Type` 并校验首 4 字节 ZIP/APK 魔数（`PK\x03\x04`）；每次下载完成后强制执行五重 `ApkVerifier.verifyApkForInstall()`（**本机签名证书 SHA-256 一致性为最终安装信任锚，绝不单独轻信镜像提供的 SHA-256**），任意路线损坏或签名不符均立即删除临时文件并自动切换下一路线；
+   - **隐私零泄漏**：全程 `useCaches = false`，不携带 Cookie、Authorization、Token 或任何教务/个人信息。
+
+### 14.2 Liquid Glass 底部导航栏 1:1 实时跟手拖动重构
+
+1. **三项实证根因**：
+   - **主因（拖拽帧内零初速弹簧重启滞后）**：原实现在每个 `POINTER_MOVE` 帧取消 `lensPosJob` 并重启 `lensCenterX.animateTo(rawLensX, followSpring)`；因默认 `initialVelocity = 0f`，在 60/120Hz 仅 8–16ms 的单帧窗口内弹簧几乎始终停留在起步加速段就被下一帧取消重启，导致滑块实际位移远小于手指位移；
+   - **次因（坐标系变换反馈畸变）**：原实现将 `.pointerInput(itemCount)` 链在 `.graphicsLayer { translationX; translationY; scaleX; scaleY }` 之后，容器发生平移与缩放后导致局部触控坐标随位移反向偏移；
+   - **辅因（协程高频抖动与取消悬挂）**：原实现每帧创建 7+ 个动画协程，且在 `ACTION_CANCEL` 取消手势协程时缺少 `finally` 状态清理与恢复机制。
+2. **修复方案（`ui/components/LiquidNavDragMath.kt` + `ui/components/LiquidGlassNavBar.kt`）**：
+   - 将 `.pointerInput(itemCount)` 移至 `.graphicsLayer` **之前**，保证所有触控坐标始终处于稳定、未变换的布局坐标系中；
+   - 抽离纯 Kotlin 几何与物理引擎 `LiquidNavDragMath`：正常标签中心区间 `[minCenterPx, maxCenterPx]` 内 `mapFingerXToLensCenterX()` 实现严格 **1:1 恒等映射（`Δlens == Δfinger`）** 且 `barTranslateX == 0f`；越过左右边界后方启柔和 `tanh` 橡皮筋阻尼与胶囊弹性拉伸；
+   - 拖拽激活期间通过 Draw/GraphicsLayer 阶段读取的 `mutableFloatStateOf` 同步更新水滴坐标与轻量化帧率无关平滑形变（零重组、零每帧协程启动）；
+   - 通过 `try / finally` 完整处理正常松手与 Android `ACTION_CANCEL`：松手前使用 `CoroutineStart.UNDISPATCHED` 先将 `Animatable` 同步至精确松手坐标再切回弹簧驱动（零 1 帧跳变），并结合速度投影自然吸附至目标标签或安全回滚至原标签。

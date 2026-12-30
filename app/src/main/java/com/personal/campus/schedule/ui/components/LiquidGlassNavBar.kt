@@ -31,6 +31,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -56,6 +57,7 @@ import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
@@ -74,11 +76,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.personal.campus.schedule.ui.theme.LocalLiquidGlassColors
 import com.personal.campus.schedule.ui.theme.LocalLiquidGlassConfig
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
-import kotlin.math.tanh
+import kotlin.math.exp
 
 data class LiquidNavItem(
     val label: String,
@@ -87,14 +90,15 @@ data class LiquidNavItem(
 )
 
 /**
- * Interactive floating Liquid Glass bottom navigation capsule:
+ * Interactive floating Liquid Glass bottom navigation capsule (V1.4.1 1:1 Direct-Tracking Engine):
  * - Translucent neutral smoked-gray glass (Dark) and milky-white glass (Light) allowing
  *   blurred background course colors to shine naturally through on API 31+ devices.
- * - Unified touch handling supporting instant taps, continuous horizontal dragging,
- *   rapid direction reversals, and edge over-pull without premature page switches mid-drag.
- * - Smooth spring-driven tracking for both whole-bar elastic jelly deformation and a convex
- *   crystal droplet lens that tracks the finger accurately and rebounds naturally on release.
- * - High-contrast solid icon for active/hovered tab vs low-contrast linear outline for inactive tabs.
+ * - `.pointerInput` is placed BEFORE `.graphicsLayer` so touch coordinates stay in stable,
+ *   untransformed layout space without coordinate feedback drift.
+ * - During active dragging, droplet center updates synchronously 1:1 via Draw-phase float state
+ *   (zero mid-drag `animateTo` cancellation lag, zero per-frame coroutine churn, zero recomposition).
+ * - Elastic rubber-band resistance & capsule deformation activate cleanly at the outer boundaries;
+ *   on pointer release, natural spring physics snap the droplet to the target tab and commit ONCE.
  */
 @Composable
 fun InteractiveLiquidGlassNavBar(
@@ -114,7 +118,7 @@ fun InteractiveLiquidGlassNavBar(
     val currentOnSelect by rememberUpdatedState(onSelectIndex)
     val itemCount = items.size.coerceAtLeast(1)
 
-    // Physical layout measurement
+    // Physical layout measurement (untransformed layout coordinates)
     var barSize by remember { mutableStateOf(IntSize.Zero) }
     var posInRoot by remember { mutableStateOf(Offset.Zero) }
 
@@ -123,46 +127,37 @@ fun InteractiveLiquidGlassNavBar(
     var dragPreviewIndex by remember { mutableIntStateOf(selectedIndex) }
     val activeVisualIndex = if (isTouching) dragPreviewIndex else selectedIndex
 
-    // GPU-only elastic spring animatables (zero layout/measure overhead per frame)
+    // Synchronous Draw/GraphicsLayer-phase state used during active drag -> 1:1 tracking, zero lag, zero recomposition
+    var isDirectTracking by remember { mutableStateOf(false) }
+    var directLensCenterX by remember { mutableFloatStateOf(0f) }
+    var directBarTx by remember { mutableFloatStateOf(0f) }
+    var directBarTy by remember { mutableFloatStateOf(0f) }
+    var directBarSx by remember { mutableFloatStateOf(1f) }
+    var directBarSy by remember { mutableFloatStateOf(1f) }
+    var directLensSx by remember { mutableFloatStateOf(1f) }
+    var directLensSy by remember { mutableFloatStateOf(1f) }
+
+    // Spring-driven Animatables used ONLY for press bloom, release snap, and external tab transitions
     val barTranslateX = remember { Animatable(0f) }
     val barTranslateY = remember { Animatable(0f) }
     val barScaleX = remember { Animatable(1f) }
     val barScaleY = remember { Animatable(1f) }
-
-    // Convex liquid-glass droplet lens state
     val lensCenterX = remember { Animatable(0f) }
     val lensScaleX = remember { Animatable(1f) }
     val lensScaleY = remember { Animatable(1f) }
     val lensIntensity = remember { Animatable(0f) }
 
+    var activeReboundJob by remember { mutableStateOf<Job?>(null) }
+
     val horizontalInsetPx = with(density) { 6.dp.toPx() }
-    val maxPullXPx = with(density) { 12.dp.toPx() }
+    val maxEdgePullXPx = with(density) { 10.dp.toPx() }
     val maxPullYPx = with(density) { 3.5.dp.toPx() }
+    val dragActivateSlopPx = with(density) { 3.dp.toPx() }
     val blurPx = with(density) { config.navBlurRadius.toPx() }
     val useLiveBlur = config.liveBlurEnabled &&
         backdropLayer != null &&
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
         config.navBlurRadius > 0.dp
-
-    fun tabCenterFor(index: Int, widthPx: Float): Float {
-        if (widthPx <= 0f) return 0f
-        val innerW = (widthPx - horizontalInsetPx * 2f).coerceAtLeast(1f)
-        val slotW = innerW / itemCount
-        return horizontalInsetPx + slotW * (index + 0.5f)
-    }
-
-    fun computeHoverIndex(xPx: Float, widthPx: Float, prevIndex: Int): Int {
-        if (widthPx <= 0f) return prevIndex
-        val innerW = (widthPx - horizontalInsetPx * 2f).coerceAtLeast(1f)
-        val slotW = innerW / itemCount
-        val localX = (xPx - horizontalInsetPx).coerceIn(0f, innerW - 0.01f)
-        val raw = (localX / slotW).toInt().coerceIn(0, itemCount - 1)
-        if (raw == prevIndex) return prevIndex
-        // Small 6% boundary hysteresis prevents rapid chatter right on a tab seam
-        val boundary = if (raw > prevIndex) (prevIndex + 1) * slotW else prevIndex * slotW
-        val deadband = slotW * 0.06f
-        return if (abs(localX - boundary) >= deadband) raw else prevIndex
-    }
 
     fun fireTickHaptic() {
         val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
@@ -182,17 +177,19 @@ fun InteractiveLiquidGlassNavBar(
         view.performHapticFeedback(code)
     }
 
-    // Keep droplet center synced when tab changes externally (initial mount / widget launch)
+    // Keep droplet center synced when tab changes externally (initial mount / widget launch / back navigation)
     LaunchedEffect(selectedIndex, barSize.width) {
-        if (!isTouching && barSize.width > 0) {
+        if (!isTouching && !isDirectTracking && barSize.width > 0) {
             dragPreviewIndex = selectedIndex
-            val targetX = tabCenterFor(selectedIndex, barSize.width.toFloat())
-            if (lensCenterX.value == 0f) {
+            val metrics = LiquidNavDragMath.computeMetrics(barSize.width.toFloat(), horizontalInsetPx, itemCount)
+            val targetX = LiquidNavDragMath.tabCenterFor(selectedIndex, metrics)
+            if (lensCenterX.value <= 0f) {
                 lensCenterX.snapTo(targetX)
-            } else {
+                directLensCenterX = targetX
+            } else if (abs(lensCenterX.targetValue - targetX) > 0.5f) {
                 lensCenterX.animateTo(
                     targetValue = targetX,
-                    animationSpec = spring(dampingRatio = 0.65f, stiffness = 420f)
+                    animationSpec = spring(dampingRatio = 0.68f, stiffness = 460f)
                 )
             }
         }
@@ -228,11 +225,228 @@ fun InteractiveLiquidGlassNavBar(
             .onGloballyPositioned { coords ->
                 posInRoot = coords.positionInRoot()
             }
+            // CRITICAL: pointerInput MUST precede graphicsLayer so touch coordinates remain in
+            // untransformed layout space without scale/translation feedback distortion!
+            .pointerInput(itemCount) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    down.consume()
+
+                    val widthPx = size.width.toFloat().coerceAtLeast(1f)
+                    val heightPx = size.height.toFloat().coerceAtLeast(1f)
+                    val metrics = LiquidNavDragMath.computeMetrics(widthPx, horizontalInsetPx, itemCount)
+
+                    // Cancel any in-flight rebound smoothly while capturing its live visual coordinates
+                    activeReboundJob?.cancel()
+                    activeReboundJob = null
+
+                    val startIndex = LiquidNavDragMath.computeHoveredIndex(
+                        xPx = down.position.x,
+                        metrics = metrics,
+                        previousIndex = currentSelectedIndex
+                    )
+                    val firstCenter = LiquidNavDragMath.tabCenterFor(startIndex, metrics)
+                    val startingLensX = if (isDirectTracking && directLensCenterX > 0f) {
+                        directLensCenterX
+                    } else if (lensCenterX.value > 0f) {
+                        lensCenterX.value
+                    } else {
+                        LiquidNavDragMath.tabCenterFor(currentSelectedIndex, metrics)
+                    }
+
+                    directLensCenterX = startingLensX
+                    directBarTx = if (isDirectTracking) directBarTx else barTranslateX.value
+                    directBarTy = if (isDirectTracking) directBarTy else barTranslateY.value
+                    directBarSx = if (isDirectTracking) directBarSx else barScaleX.value
+                    directBarSy = if (isDirectTracking) directBarSy else barScaleY.value
+                    directLensSx = if (isDirectTracking) directLensSx else lensScaleX.value
+                    directLensSy = if (isDirectTracking) directLensSy else lensScaleY.value
+
+                    isTouching = true
+                    dragPreviewIndex = startIndex
+
+                    if (startIndex != currentSelectedIndex) {
+                        fireTickHaptic()
+                    }
+
+                    // Smooth press bloom & gentle initial glide to pressed tab (cancelled immediately once dragging starts)
+                    var pressGlideJob: Job? = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                        launch { lensIntensity.animateTo(1f, spring(stiffness = Spring.StiffnessMediumLow)) }
+                        launch { lensCenterX.animateTo(firstCenter, spring(dampingRatio = 0.78f, stiffness = 760f)) }
+                        launch { barScaleX.animateTo(1.022f, spring(dampingRatio = 0.78f, stiffness = 620f)) }
+                        launch { barScaleY.animateTo(1.018f, spring(dampingRatio = 0.78f, stiffness = 620f)) }
+                    }
+                    var holdRelaxJob: Job? = null
+
+                    var hasDragged = false
+                    var lastX = down.position.x
+                    var lastTimeMs = down.uptimeMillis
+                    var smoothedVx = 0f
+                    var committed = false
+
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Main)
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: event.changes.firstOrNull()
+
+                            if (change == null) {
+                                committed = false
+                                break
+                            }
+                            if (!change.pressed) {
+                                committed = change.changedToUp()
+                                if (committed) change.consume()
+                                break
+                            }
+
+                            val curX = change.position.x
+                            val curY = change.position.y
+                            val nowMs = change.uptimeMillis
+                            val dtMs = (nowMs - lastTimeMs).coerceAtLeast(1L)
+                            val instVx = ((curX - lastX) / dtMs) * 1000f
+                            smoothedVx = smoothedVx * 0.45f + instVx * 0.55f
+                            lastX = curX
+                            lastTimeMs = nowMs
+
+                            if (!hasDragged && abs(curX - down.position.x) >= dragActivateSlopPx) {
+                                hasDragged = true
+                                pressGlideJob?.cancel()
+                                pressGlideJob = null
+                                // Hand off seamlessly to synchronous 1:1 direct tracking with zero visual jump
+                                directBarTx = barTranslateX.value
+                                directBarTy = barTranslateY.value
+                                directBarSx = barScaleX.value
+                                directBarSy = barScaleY.value
+                                directLensSx = lensScaleX.value
+                                directLensSy = lensScaleY.value
+                                isDirectTracking = true
+                                if (lensIntensity.value < 0.99f) {
+                                    scope.launch {
+                                        lensIntensity.animateTo(1f, spring(stiffness = Spring.StiffnessMediumLow))
+                                    }
+                                }
+                            }
+
+                            if (hasDragged) {
+                                change.consume()
+
+                                val frame = LiquidNavDragMath.evaluateDragFrame(
+                                    fingerX = curX,
+                                    fingerY = curY,
+                                    barHeightPx = heightPx,
+                                    velocityXPxPerSec = smoothedVx,
+                                    metrics = metrics,
+                                    previousHoverIndex = dragPreviewIndex,
+                                    maxEdgePullXPx = maxEdgePullXPx,
+                                    maxPullYPx = maxPullYPx
+                                )
+
+                                if (frame.hoveredIndex != dragPreviewIndex) {
+                                    dragPreviewIndex = frame.hoveredIndex
+                                    fireTickHaptic()
+                                }
+
+                                // 1:1 IMMEDIATE lens position update (ZERO spring lag, ZERO coroutine spawn!)
+                                directLensCenterX = frame.lensCenterX
+
+                                // Lightweight frame-rate-independent smoothing ONLY for secondary jelly deformation
+                                val alpha = (1f - exp(-dtMs / 28f)).coerceIn(0.18f, 0.85f)
+                                directBarTx += (frame.targetBarTranslateX - directBarTx) * alpha
+                                directBarTy += (frame.targetBarTranslateY - directBarTy) * alpha
+                                directBarSx += (frame.targetBarScaleX - directBarSx) * alpha
+                                directBarSy += (frame.targetBarScaleY - directBarSy) * alpha
+                                directLensSx += (frame.targetLensScaleX - directLensSx) * alpha
+                                directLensSy += (frame.targetLensScaleY - directLensSy) * alpha
+
+                                // Relax velocity-induced stretch smoothly if finger pauses in place
+                                holdRelaxJob?.cancel()
+                                val pausedOverPull = frame.overPullNormalized
+                                holdRelaxJob = scope.launch {
+                                    delay(85L)
+                                    if (isDirectTracking) {
+                                        val edgeStretch = abs(pausedOverPull) * 0.09f
+                                        directLensSx = 1.03f + edgeStretch
+                                        directLensSy = 1.015f - edgeStretch * 0.30f
+                                        smoothedVx = 0f
+                                    }
+                                }
+                            }
+                        }
+                    } finally {
+                        // Runs on normal release AND on Android ACTION_CANCEL coroutine reset!
+                        pressGlideJob?.cancel()
+                        holdRelaxJob?.cancel()
+
+                        val releaseLensX = if (hasDragged) directLensCenterX else lensCenterX.value
+                        val releaseBarTx = if (hasDragged) directBarTx else barTranslateX.value
+                        val releaseBarTy = if (hasDragged) directBarTy else barTranslateY.value
+                        val releaseBarSx = if (hasDragged) directBarSx else barScaleX.value
+                        val releaseBarSy = if (hasDragged) directBarSy else barScaleY.value
+                        val releaseLensSx = if (hasDragged) directLensSx else lensScaleX.value
+                        val releaseLensSy = if (hasDragged) directLensSy else lensScaleY.value
+
+                        val finalIndex = LiquidNavDragMath.resolveSnapTargetIndex(
+                            lensCenterX = releaseLensX,
+                            releaseVelocityXPxPerSec = smoothedVx,
+                            metrics = metrics,
+                            hoveredIndex = dragPreviewIndex,
+                            fallbackSelectedIndex = currentSelectedIndex,
+                            committed = committed,
+                            wasDragged = hasDragged
+                        )
+
+                        isTouching = false
+                        dragPreviewIndex = finalIndex
+
+                        val snapCenter = LiquidNavDragMath.tabCenterFor(finalIndex, metrics)
+                        val reboundSpring = spring<Float>(dampingRatio = 0.56f, stiffness = 380f)
+                        val lensSnapSpring = spring<Float>(dampingRatio = 0.68f, stiffness = 520f)
+                        val releaseVx = if (hasDragged && committed) {
+                            smoothedVx.coerceIn(-2200f, 2200f)
+                        } else {
+                            0f
+                        }
+
+                        activeReboundJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                            // Sync Animatable values to exact final drag coordinates BEFORE switching off
+                            // direct tracking so there is zero 1-frame visual jump on pointer release.
+                            lensCenterX.snapTo(releaseLensX)
+                            barTranslateX.snapTo(releaseBarTx)
+                            barTranslateY.snapTo(releaseBarTy)
+                            barScaleX.snapTo(releaseBarSx)
+                            barScaleY.snapTo(releaseBarSy)
+                            lensScaleX.snapTo(releaseLensSx)
+                            lensScaleY.snapTo(releaseLensSy)
+                            isDirectTracking = false
+
+                            launch { barTranslateX.animateTo(0f, reboundSpring) }
+                            launch { barTranslateY.animateTo(0f, reboundSpring) }
+                            launch { barScaleX.animateTo(1f, reboundSpring) }
+                            launch { barScaleY.animateTo(1f, reboundSpring) }
+                            launch {
+                                lensCenterX.animateTo(
+                                    targetValue = snapCenter,
+                                    animationSpec = lensSnapSpring,
+                                    initialVelocity = releaseVx
+                                )
+                            }
+                            launch { lensScaleX.animateTo(1f, reboundSpring) }
+                            launch { lensScaleY.animateTo(1f, reboundSpring) }
+                            launch { lensIntensity.animateTo(0f, tween(durationMillis = 260)) }
+                        }
+
+                        if (committed && finalIndex != currentSelectedIndex) {
+                            fireConfirmHaptic()
+                            currentOnSelect(finalIndex)
+                        }
+                    }
+                }
+            }
             .graphicsLayer {
-                translationX = barTranslateX.value
-                translationY = barTranslateY.value
-                scaleX = barScaleX.value
-                scaleY = barScaleY.value
+                translationX = if (isDirectTracking) directBarTx else barTranslateX.value
+                translationY = if (isDirectTracking) directBarTy else barTranslateY.value
+                scaleX = if (isDirectTracking) directBarSx else barScaleX.value
+                scaleY = if (isDirectTracking) directBarSy else barScaleY.value
             }
             .shadow(
                 elevation = if (isTouching) 22.dp else 16.dp,
@@ -242,164 +456,6 @@ fun InteractiveLiquidGlassNavBar(
                 clip = false
             )
             .clip(CircleShape)
-            .pointerInput(itemCount) {
-                awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false)
-                    down.consume()
-                    val widthPx = size.width.toFloat().coerceAtLeast(1f)
-                    val heightPx = size.height.toFloat().coerceAtLeast(1f)
-                    val slotW = ((widthPx - horizontalInsetPx * 2f).coerceAtLeast(1f)) / itemCount
-
-                    val startIndex = computeHoverIndex(down.position.x, widthPx, currentSelectedIndex)
-                    val firstCenter = tabCenterFor(startIndex, widthPx)
-
-                    isTouching = true
-                    dragPreviewIndex = startIndex
-
-                    if (startIndex != currentSelectedIndex) {
-                        fireTickHaptic()
-                    }
-
-                    // Active spring tracking jobs (cancelled & retargeted smoothly so the lens NEVER lags behind!)
-                    var lensPosJob: Job? = null
-                    var physicsJob: Job? = null
-                    var settleStretchJob: Job? = null
-
-                    val followSpring = spring<Float>(dampingRatio = 0.78f, stiffness = 920f)
-                    val bodyFollowSpring = spring<Float>(dampingRatio = 0.74f, stiffness = 680f)
-
-                    scope.launch {
-                        lensIntensity.animateTo(1f, spring(stiffness = Spring.StiffnessMediumLow))
-                    }
-                    lensPosJob = scope.launch {
-                        lensCenterX.animateTo(firstCenter, followSpring)
-                    }
-                    physicsJob = scope.launch {
-                        launch { barScaleX.animateTo(1.034f, bodyFollowSpring) }
-                        launch { barScaleY.animateTo(1.028f, bodyFollowSpring) }
-                    }
-
-                    var lastX = down.position.x
-                    var lastTimeMs = down.uptimeMillis
-                    var smoothedVx = 0f
-                    var committed = false
-
-                    while (true) {
-                        val event = awaitPointerEvent(PointerEventPass.Main)
-                        val change = event.changes.firstOrNull { it.id == down.id } ?: event.changes.firstOrNull()
-                        if (change == null || !change.pressed) {
-                            committed = change != null && !change.isConsumed
-                            if (committed) change?.consume()
-                            break
-                        }
-
-                        val curX = change.position.x
-                        val curY = change.position.y
-                        val nowMs = change.uptimeMillis
-                        val dt = (nowMs - lastTimeMs).coerceAtLeast(1L)
-                        val instVx = ((curX - lastX) / dt) * 1000f
-                        smoothedVx = smoothedVx * 0.50f + instVx * 0.50f
-                        lastX = curX
-                        lastTimeMs = nowMs
-
-                        if (abs(curX - down.position.x) > viewConfiguration.touchSlop * 0.30f) {
-                            change.consume()
-                        }
-
-                        // Update live icon highlight without committing page switch
-                        val hovered = computeHoverIndex(curX, widthPx, dragPreviewIndex)
-                        if (hovered != dragPreviewIndex) {
-                            dragPreviewIndex = hovered
-                            fireTickHaptic()
-                        }
-
-                        // Continuous finger-anchored lens target with gentle rubber-band resistance at ends
-                        val minCenter = tabCenterFor(0, widthPx)
-                        val maxCenter = tabCenterFor(itemCount - 1, widthPx)
-                        val rawLensX = when {
-                            curX < minCenter -> minCenter - slotW * 0.14f * tanh((minCenter - curX) / (slotW * 0.75f))
-                            curX > maxCenter -> maxCenter + slotW * 0.14f * tanh((curX - maxCenter) / (slotW * 0.75f))
-                            else -> curX
-                        }
-
-                        // Whole-bar elastic displacement & area-preserving jelly stretch
-                        val relFromCenter = (curX - widthPx * 0.5f) / (widthPx * 0.5f)
-                        val overPullX = when {
-                            curX < 0f -> -tanh(abs(curX) / 140f)
-                            curX > widthPx -> tanh((curX - widthPx) / 140f)
-                            else -> 0f
-                        }
-                        val targetBarTx = maxPullXPx * (0.48f * tanh(relFromCenter * 0.9f) + 0.52f * overPullX)
-                        val relY = ((curY - heightPx * 0.5f) / (heightPx * 1.4f)).coerceIn(-1.5f, 1.5f)
-                        val targetBarTy = maxPullYPx * tanh(relY)
-
-                        val speedStretch = (abs(smoothedVx) * 0.000018f).coerceIn(0f, 0.038f)
-                        val edgeStretch = (abs(overPullX) * 0.040f).coerceIn(0f, 0.040f)
-                        val totalBarStretch = (speedStretch + edgeStretch).coerceIn(0f, 0.066f)
-                        val targetBarSx = 1.034f + totalBarStretch
-                        val targetBarSy = 1.028f - totalBarStretch * 0.58f
-
-                        // Droplet lens stretches along motion velocity and relaxes smoothly when finger pauses
-                        val dropletStretch = (abs(smoothedVx) * 0.000090f + abs(overPullX) * 0.10f).coerceIn(0f, 0.24f)
-                        val targetLensSx = 1.04f + dropletStretch
-                        val targetLensSy = 1.02f - dropletStretch * 0.34f
-
-                        // Spring-animate continuously to latest pointer target so pausing never strands the lens!
-                        lensPosJob?.cancel()
-                        lensPosJob = scope.launch {
-                            lensCenterX.animateTo(rawLensX, followSpring)
-                        }
-                        physicsJob?.cancel()
-                        physicsJob = scope.launch {
-                            launch { barTranslateX.animateTo(targetBarTx, bodyFollowSpring) }
-                            launch { barTranslateY.animateTo(targetBarTy, bodyFollowSpring) }
-                            launch { barScaleX.animateTo(targetBarSx, bodyFollowSpring) }
-                            launch { barScaleY.animateTo(targetBarSy, bodyFollowSpring) }
-                            launch { lensScaleX.animateTo(targetLensSx, bodyFollowSpring) }
-                            launch { lensScaleY.animateTo(targetLensSy, bodyFollowSpring) }
-                        }
-
-                        // Relax velocity-only stretch smoothly if finger holds still in place
-                        settleStretchJob?.cancel()
-                        settleStretchJob = scope.launch {
-                            delay(90L)
-                            val holdEdgeStretch = (abs(overPullX) * 0.040f).coerceIn(0f, 0.040f)
-                            launch { barScaleX.animateTo(1.034f + holdEdgeStretch, bodyFollowSpring) }
-                            launch { barScaleY.animateTo(1.028f - holdEdgeStretch * 0.58f, bodyFollowSpring) }
-                            launch { lensScaleX.animateTo(1.04f + abs(overPullX) * 0.10f, bodyFollowSpring) }
-                            launch { lensScaleY.animateTo(1.02f, bodyFollowSpring) }
-                        }
-                    }
-
-                    // Pointer released -> snap lens to target tab, spring bar elastically back to rest, commit ONCE!
-                    lensPosJob?.cancel()
-                    physicsJob?.cancel()
-                    settleStretchJob?.cancel()
-
-                    val finalIndex = if (committed) dragPreviewIndex else currentSelectedIndex
-                    isTouching = false
-
-                    val snapCenter = tabCenterFor(finalIndex, widthPx)
-                    val reboundSpring = spring<Float>(dampingRatio = 0.52f, stiffness = 360f)
-                    val lensSnapSpring = spring<Float>(dampingRatio = 0.60f, stiffness = 460f)
-
-                    scope.launch { barTranslateX.animateTo(0f, reboundSpring) }
-                    scope.launch { barTranslateY.animateTo(0f, reboundSpring) }
-                    scope.launch { barScaleX.animateTo(1f, reboundSpring) }
-                    scope.launch { barScaleY.animateTo(1f, reboundSpring) }
-                    scope.launch { lensCenterX.animateTo(snapCenter, lensSnapSpring) }
-                    scope.launch { lensScaleX.animateTo(1f, reboundSpring) }
-                    scope.launch { lensScaleY.animateTo(1f, reboundSpring) }
-                    scope.launch {
-                        lensIntensity.animateTo(0f, tween(durationMillis = 280))
-                    }
-
-                    if (committed && finalIndex != currentSelectedIndex) {
-                        fireConfirmHaptic()
-                        currentOnSelect(finalIndex)
-                    }
-                }
-            }
     ) {
         // Layer 1: Live hardware backdrop blur (courses behind the smoked/milky glass glow warmly through!)
         val liveBackdrop = if (useLiveBlur) backdropLayer else null
@@ -417,9 +473,11 @@ fun InteractiveLiquidGlassNavBar(
                     }
             ) {
                 if (liveBackdrop.size.width > 0 && liveBackdrop.size.height > 0) {
+                    val tx = if (isDirectTracking) directBarTx else barTranslateX.value
+                    val ty = if (isDirectTracking) directBarTy else barTranslateY.value
                     translate(
-                        left = -(posInRoot.x + barTranslateX.value),
-                        top = -(posInRoot.y + barTranslateY.value)
+                        left = -(posInRoot.x + tx),
+                        top = -(posInRoot.y + ty)
                     ) {
                         drawLayer(liveBackdrop)
                     }
@@ -452,18 +510,27 @@ fun InteractiveLiquidGlassNavBar(
                 .border(width = 0.95.dp, brush = perimeterBorder, shape = CircleShape)
         )
 
-        // Layer 3: Convex Crystal Liquid-Glass Droplet Lens (appears on press/drag, dissolves cleanly at rest)
+        // Layer 3: Convex Crystal Liquid-Glass Droplet Lens (1:1 during drag, smooth spring snap on release)
         Canvas(modifier = Modifier.matchParentSize()) {
             val intensity = lensIntensity.value
             if (intensity > 0.01f && size.width > 0f) {
-                val innerW = (size.width - horizontalInsetPx * 2f).coerceAtLeast(1f)
-                val slotW = innerW / itemCount
-                val baseLensW = (slotW * 0.86f).coerceAtLeast(66.dp.toPx())
+                val metrics = LiquidNavDragMath.computeMetrics(size.width, horizontalInsetPx, itemCount)
+                val baseLensW = (metrics.slotWidthPx * 0.86f)
+                    .coerceAtLeast(66.dp.toPx())
+                    .coerceAtMost(metrics.slotWidthPx * 0.96f)
                 val baseLensH = size.height - 9.dp.toPx()
-                val lensW = baseLensW * lensScaleX.value
-                val lensH = baseLensH * lensScaleY.value
-                val cx = if (lensCenterX.value > 0f) lensCenterX.value else tabCenterFor(activeVisualIndex, size.width)
-                val left = (cx - lensW / 2f).coerceIn(3.dp.toPx(), (size.width - lensW - 3.dp.toPx()).coerceAtLeast(3.dp.toPx()))
+                val curScaleX = if (isDirectTracking) directLensSx else lensScaleX.value
+                val curScaleY = if (isDirectTracking) directLensSy else lensScaleY.value
+                val lensW = (baseLensW * curScaleX).coerceAtMost(size.width - 6.dp.toPx())
+                val lensH = baseLensH * curScaleY
+                val rawCx = if (isDirectTracking) directLensCenterX else lensCenterX.value
+                val cx = if (rawCx > 0f) rawCx else LiquidNavDragMath.tabCenterFor(activeVisualIndex, metrics)
+                val left = LiquidNavDragMath.computeDropletLeftPx(
+                    lensCenterX = cx,
+                    lensWidthPx = lensW,
+                    barWidthPx = size.width,
+                    edgeMarginPx = 3.dp.toPx()
+                )
                 val top = (size.height - lensH) / 2f
                 val corner = CornerRadius(lensH / 2f, lensH / 2f)
 

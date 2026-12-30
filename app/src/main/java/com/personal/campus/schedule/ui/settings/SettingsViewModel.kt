@@ -10,6 +10,7 @@ import com.personal.campus.schedule.data.local.entity.SemesterEntity
 import com.personal.campus.schedule.data.local.entity.TimeSlotEntity
 import com.personal.campus.schedule.data.preferences.UserSettings
 import com.personal.campus.schedule.data.update.AppUpdateUiState
+import com.personal.campus.schedule.data.update.UpdateRoutePreference
 import com.personal.campus.schedule.domain.care.CareMessageEngine
 import com.personal.campus.schedule.domain.model.GlassEffectMode
 import com.personal.campus.schedule.domain.model.ThemeMode
@@ -348,6 +349,12 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     fun setWifiOnlyAutoDownload(enabled: Boolean) {
         viewModelScope.launch {
             preferences.setWifiOnlyAutoDownload(enabled)
+        }
+    }
+
+    fun setUpdateRoutePreference(preference: UpdateRoutePreference) {
+        viewModelScope.launch {
+            preferences.setUpdateRoutePreference(preference)
         }
     }
 
