@@ -36,8 +36,8 @@ class ResolveWeekScheduleUseCase {
             val allOverride = allWeekOverrideMap[session.id]
             val singleOverride = singleWeekOverrideMap[session.id]
 
-            // If all-week deleted and no single-week override restores it -> skip
-            if (allOverride?.operation == OverrideOperation.DELETE && singleOverride == null) {
+            // If all-week deleted -> unconditionally skip (prevents stale single-week overrides from lingering)
+            if (allOverride?.operation == OverrideOperation.DELETE) {
                 continue
             }
             // If explicitly deleted for this single week -> skip

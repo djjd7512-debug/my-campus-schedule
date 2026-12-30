@@ -49,6 +49,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.personal.campus.schedule.data.importer.ConflictResolutionPolicy
 import com.personal.campus.schedule.domain.model.ImportCourseCandidate
 import com.personal.campus.schedule.domain.model.ImportMode
 import com.personal.campus.schedule.ui.components.GlassSurfaceStyle
@@ -382,7 +383,7 @@ fun ImportScreen(
                     }
                 }
 
-                state.confirmationDecision?.takeIf { it.reasons.isNotEmpty() }?.let { decision ->
+                state.confirmationDecision?.takeIf { it.reasons.isNotEmpty() || it.updatedCount > 0 || it.removedCount > 0 }?.let { decision ->
                     item(key = "sync-confirm-reasons") {
                         LiquidGlassSurface(
                             modifier = Modifier.fillMaxWidth(),
@@ -393,9 +394,15 @@ fun ImportScreen(
                         ) {
                             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Text(
-                                    text = "同步确认提示",
+                                    text = "差异同步与数据保护摘要",
                                     style = MaterialTheme.typography.labelLarge,
                                     color = glassColors.accent
+                                )
+                                Text(
+                                    text = "新增 ${decision.addedCount} · 变更 ${decision.updatedCount} · 移除 ${decision.removedCount} · 不变 ${decision.unchangedCount}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Medium,
+                                    color = glassColors.textPrimary
                                 )
                                 decision.reasons.forEach { r ->
                                     Text(
@@ -403,6 +410,74 @@ fun ImportScreen(
                                         style = MaterialTheme.typography.bodySmall,
                                         color = glassColors.textSecondary
                                     )
+                                }
+                                if (!decision.allowDestructiveDelete) {
+                                    Text(
+                                        text = "• 数据完整性未确认：已禁止自动删除现有课程，保护本地课表安全。",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.Medium,
+                                        color = glassColors.error
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                state.confirmationDecision?.takeIf { it.conflicts.isNotEmpty() }?.let { decision ->
+                    item(key = "sync-conflict-policy") {
+                        LiquidGlassSurface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(18.dp),
+                            style = GlassSurfaceStyle.CARD,
+                            elevation = 4.dp,
+                            contentPadding = PaddingValues(14.dp)
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = "官方变更与本地调课冲突 (${decision.conflicts.size})",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = glassColors.error
+                                )
+                                decision.conflicts.take(5).forEach { conflict ->
+                                    Text(
+                                        text = "• ${conflict.description}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = glassColors.textSecondary
+                                    )
+                                }
+                                LiquidGlassDivider(modifier = Modifier.padding(vertical = 4.dp))
+                                ConflictResolutionPolicy.entries.forEach { policy ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .clickable { viewModel.selectConflictPolicy(policy) }
+                                            .padding(vertical = 3.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        RadioButton(
+                                            selected = state.conflictPolicy == policy,
+                                            onClick = { viewModel.selectConflictPolicy(policy) },
+                                            colors = RadioButtonDefaults.colors(
+                                                selectedColor = glassColors.accent,
+                                                unselectedColor = glassColors.textTertiary
+                                            )
+                                        )
+                                        Column {
+                                            Text(
+                                                text = policy.label,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.Medium,
+                                                color = glassColors.textPrimary
+                                            )
+                                            Text(
+                                                text = policy.description,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = glassColors.textSecondary
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }

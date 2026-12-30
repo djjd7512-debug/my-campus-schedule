@@ -7,6 +7,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.personal.campus.schedule.ScheduleApplication
 import com.personal.campus.schedule.data.auth.NativeAuthStateMachine
+import com.personal.campus.schedule.data.importer.ConflictResolutionPolicy
 import com.personal.campus.schedule.data.importer.JwxtExcelDownloader
 import com.personal.campus.schedule.data.importer.JwxtSyncStateMachine
 import com.personal.campus.schedule.data.importer.ScheduleImporter
@@ -34,6 +35,7 @@ data class ImportUiState(
     val preview: ImportPreviewResult? = null,
     val confirmationDecision: SyncConfirmationDecision? = null,
     val importMode: ImportMode = ImportMode.MERGE_SKIP_DUPLICATES,
+    val conflictPolicy: ConflictResolutionPolicy = ConflictResolutionPolicy.KEEP_LOCAL_OVERRIDES,
     val applyDetectedSemesterMeta: Boolean = true,
     val applyDetectedTimeSlots: Boolean = true,
     val userCustomizedStartDate: Boolean = false,
@@ -481,7 +483,7 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
         val shouldApplySlotsByDefault = !effectiveCustomSlots && annotated.detectedTimeSlots.isNotEmpty()
 
         if (allowAutoCommit && !decision.requiresConfirmation && annotated.candidates.isNotEmpty()) {
-            val autoMode = if (decision.removedCount > 0 && decision.userOverrideCount == 0) {
+            val autoMode = if (decision.allowDestructiveDelete && decision.userOverrideCount == 0) {
                 ImportMode.REPLACE_IMPORTED_KEEP_MANUAL
             } else {
                 ImportMode.MERGE_SKIP_DUPLICATES
@@ -493,7 +495,9 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
                 applyDetectedSemesterMeta = true,
                 confirmedStartDateIso = resolvedStartDate,
                 applyDetectedTimeSlots = shouldApplySlotsByDefault,
-                detectedTimeSlots = annotated.detectedTimeSlots
+                detectedTimeSlots = annotated.detectedTimeSlots,
+                conflictPolicy = ConflictResolutionPolicy.KEEP_LOCAL_OVERRIDES,
+                allowDestructiveDelete = decision.allowDestructiveDelete
             )
             JwxtExcelDownloader.cleanupTempDir(app.cacheDir)
             WidgetUpdateHelper.refreshAllWidgets(app)
@@ -507,10 +511,13 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
                     append("与 ${annotated.detectedTimeSlots.size} 节作息")
                 }
             }
-            val msg = if (autoMode == ImportMode.REPLACE_IMPORTED_KEEP_MANUAL) {
-                "$channelLabel 完成：已更新 ${annotated.candidates.size} 条排课（保留手动课程）$metaNote"
-            } else {
-                "$channelLabel 完成：共 ${annotated.candidates.size} 条排课（新增 ${summary.insertedCount} 条，保持 ${summary.skippedDuplicateCount} 条不变）$metaNote"
+            val msg = buildString {
+                append("$channelLabel 完成：")
+                append("新增 ${summary.insertedCount} 条")
+                if (summary.updatedCount > 0) append("，更新 ${summary.updatedCount} 条")
+                if (summary.removedCount > 0) append("，移除 ${summary.removedCount} 条")
+                append("，保持 ${summary.unchangedCount} 条不变")
+                append(metaNote)
             }
             diagnosticLog.record("SYNC", "无冲突自动提交完成 (source=${annotated.syncSourceTag}, mode=$autoMode)：$msg")
             _uiState.update {
@@ -529,6 +536,12 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
                     isParsing = false,
                     preview = annotated,
                     confirmationDecision = decision,
+                    importMode = if (!decision.allowDestructiveDelete) {
+                        ImportMode.MERGE_SKIP_DUPLICATES
+                    } else {
+                        it.importMode
+                    },
+                    conflictPolicy = ConflictResolutionPolicy.KEEP_LOCAL_OVERRIDES,
                     confirmedStartDateIso = resolvedStartDate,
                     applyDetectedTimeSlots = shouldApplySlotsByDefault,
                     userCustomizedStartDate = settings.userCustomizedStartDate,
@@ -550,6 +563,10 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
 
     fun selectImportMode(mode: ImportMode) {
         _uiState.update { it.copy(importMode = mode) }
+    }
+
+    fun selectConflictPolicy(policy: ConflictResolutionPolicy) {
+        _uiState.update { it.copy(conflictPolicy = policy) }
     }
 
     fun setApplyDetectedSemesterMeta(enabled: Boolean) {
@@ -607,7 +624,9 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
                     applyDetectedSemesterMeta = snapshotState.applyDetectedSemesterMeta,
                     confirmedStartDateIso = snapshotState.confirmedStartDateIso.takeIf { it.isNotBlank() },
                     applyDetectedTimeSlots = shouldApplySlots,
-                    detectedTimeSlots = currentPreview.detectedTimeSlots
+                    detectedTimeSlots = currentPreview.detectedTimeSlots,
+                    conflictPolicy = snapshotState.conflictPolicy,
+                    allowDestructiveDelete = snapshotState.confirmationDecision?.allowDestructiveDelete ?: true
                 )
                 if (snapshotState.startDateManuallyPickedInPreview) {
                     app.preferences.setUserCustomizedStartDate(true)
@@ -623,7 +642,11 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
                 WidgetUpdateHelper.refreshAllWidgets(app)
                 ReminderScheduler.rescheduleAllAsync(app, triggerAutoCalendarSync = true)
                 val msg = buildString {
-                    append("导入成功：新增 ${summary.insertedCount} 条排课，跳过重复 ${summary.skippedDuplicateCount} 条")
+                    append("导入成功：新增 ${summary.insertedCount} 条")
+                    if (summary.updatedCount > 0) append("，更新 ${summary.updatedCount} 条")
+                    if (summary.removedCount > 0) append("，移除 ${summary.removedCount} 条")
+                    append("，不变 ${summary.unchangedCount} 条")
+                    if (summary.preservedOverrideCount > 0) append("（已保护 ${summary.preservedOverrideCount} 条调课记录）")
                     if (shouldApplySlots) append("，已同步 ${currentPreview.detectedTimeSlots.size} 节作息")
                 }
                 _uiState.update {

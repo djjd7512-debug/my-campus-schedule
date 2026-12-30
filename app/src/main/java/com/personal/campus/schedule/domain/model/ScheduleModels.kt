@@ -31,8 +31,8 @@ enum class ImportMode(val label: String, val description: String) {
         "保留现有课程与手工修改，自动跳过已存在的相同排课"
     ),
     REPLACE_IMPORTED_KEEP_MANUAL(
-        "替换历史导入（保留手动课程）",
-        "仅更新之前导入的排课，完整保留你手动添加的课程"
+        "差异同步（保留手动课程与调课）",
+        "按差异精准新增、更新或移除已导入排课，完整保留手动课程、备注与未冲突的调课记录"
     )
 }
 
@@ -159,6 +159,24 @@ data class OverridePayload(
     }
 }
 
+/**
+ * Normalizes course text fields across JSON API and Excel imports so minor whitespace
+ * or full-width punctuation differences never cause duplicate sessions.
+ */
+object ScheduleFieldNormalizer {
+    private val whitespaceRegex = Regex("""[\s\u00A0\u3000]+""")
+
+    fun cleanDisplay(raw: String): String =
+        raw.replace(whitespaceRegex, " ").trim()
+
+    fun canonicalKeyPart(raw: String): String =
+        cleanDisplay(raw)
+            .replace('（', '(')
+            .replace('）', ')')
+            .replace('：', ':')
+            .replace('，', ',')
+}
+
 data class ImportCourseCandidate(
     val name: String,
     val teacher: String,
@@ -170,9 +188,12 @@ data class ImportCourseCandidate(
     val weekExpressionRaw: String,
     val isDuplicate: Boolean = false
 ) {
-    /** Canonical fingerprint used for deduplication on re-import. */
+    /** Canonical fingerprint used for deduplication across JSON and Excel imports. */
     fun semanticKey(): String =
-        "${name.trim()}|${teacher.trim()}|${location.trim()}|$dayOfWeek|$startSection|$endSection|$weekMask"
+        "${ScheduleFieldNormalizer.canonicalKeyPart(name)}|" +
+            "${ScheduleFieldNormalizer.canonicalKeyPart(teacher)}|" +
+            "${ScheduleFieldNormalizer.canonicalKeyPart(location)}|" +
+            "$dayOfWeek|$startSection|$endSection|$weekMask"
 }
 
 data class ImportPreviewResult(

@@ -147,6 +147,9 @@ interface ScheduleDao {
     )
     suspend fun getOverridesForSemester(semesterId: Long): List<CourseOverrideEntity>
 
+    @Query("SELECT * FROM course_overrides WHERE targetSessionId = :sessionId")
+    suspend fun getOverridesForSession(sessionId: Long): List<CourseOverrideEntity>
+
     @Query("SELECT * FROM course_overrides WHERE targetSessionId = :sessionId AND targetWeek IS NULL LIMIT 1")
     suspend fun getAllWeekOverride(sessionId: Long): CourseOverrideEntity?
 
@@ -161,6 +164,9 @@ interface ScheduleDao {
 
     @Query("DELETE FROM course_overrides WHERE id = :overrideId")
     suspend fun deleteOverrideById(overrideId: Long)
+
+    @Query("DELETE FROM course_overrides WHERE targetSessionId = :sessionId AND targetWeek IS NOT NULL")
+    suspend fun deleteSingleWeekOverridesForSession(sessionId: Long)
 
     @Query("DELETE FROM course_overrides WHERE targetSessionId = :sessionId")
     suspend fun deleteOverridesForSession(sessionId: Long)

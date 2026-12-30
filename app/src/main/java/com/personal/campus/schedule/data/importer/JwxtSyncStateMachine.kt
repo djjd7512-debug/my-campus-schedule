@@ -7,6 +7,7 @@ import com.personal.campus.schedule.data.local.entity.SessionSource
 import com.personal.campus.schedule.data.local.entity.TimeSlotEntity
 import com.personal.campus.schedule.domain.model.ImportCourseCandidate
 import com.personal.campus.schedule.domain.model.ImportPreviewResult
+import com.personal.campus.schedule.domain.model.ScheduleFieldNormalizer
 import com.personal.campus.schedule.util.DateTimeUtils
 import com.personal.campus.schedule.util.WeekMaskUtils
 import java.time.LocalDate
@@ -85,12 +86,17 @@ data class SyncConfirmationDecision(
     val reasons: List<String>,
     val addedCount: Int,
     val unchangedCount: Int,
+    val updatedCount: Int = 0,
     val removedCount: Int = 0,
     val manualConflictCount: Int,
     val userOverrideCount: Int,
     val semesterChanged: Boolean = false,
     val startDateConflictWithUserCustom: Boolean = false,
-    val timeSlotsConflictWithUserCustom: Boolean = false
+    val timeSlotsConflictWithUserCustom: Boolean = false,
+    val completenessStatus: CompletenessStatus = CompletenessStatus.COMPLETE,
+    val allowDestructiveDelete: Boolean = true,
+    val conflicts: List<SyncConflict> = emptyList(),
+    val diffSummary: ScheduleDiffResult? = null
 )
 
 enum class PostAuthProbeAction {
@@ -854,9 +860,15 @@ object JwxtSyncStateMachine {
             }
             val span = (extractJsonIntField(obj, "djs") ?: 1).coerceIn(1, 6)
 
-            val name = stripHtml(extractJsonStringField(obj, "kcmc").orEmpty()).ifBlank { "未命名课程" }
-            val teacher = stripHtml(extractJsonStringField(obj, "tmc").orEmpty())
-            val room = stripHtml(extractJsonStringField(obj, "croommc").orEmpty())
+            val name = ScheduleFieldNormalizer.cleanDisplay(
+                stripHtml(extractJsonStringField(obj, "kcmc").orEmpty())
+            ).ifBlank { "未命名课程" }
+            val teacher = ScheduleFieldNormalizer.cleanDisplay(
+                stripHtml(extractJsonStringField(obj, "tmc").orEmpty())
+            )
+            val room = ScheduleFieldNormalizer.cleanDisplay(
+                stripHtml(extractJsonStringField(obj, "croommc").orEmpty())
+            )
 
             for (offset in 0 until span) {
                 val sec = djc + offset
@@ -1018,15 +1030,15 @@ object JwxtSyncStateMachine {
     }
 
     /**
-     * Evaluates whether a sync result requires explicit user confirmation before writing:
-     * - Data completeness guard: empty candidates or drastic >50% drop -> require confirmation
+     * Evaluates whether a sync result requires explicit user confirmation before writing,
+     * using [ScheduleDiffEngine] and [DataCompletenessEvaluator]:
+     * - Multi-dimensional data completeness guard (never relies solely on 50% count drop)
      * - First sync (no previously imported sessions in active semester) -> require confirmation
-     * - Semester changed (detected semester differs from active semester) -> require confirmation
-     * - Any existing user overrides on imported sessions -> require confirmation
+     * - Semester changed -> require confirmation
+     * - Official changes conflicting with local overrides (or any local overrides present) -> require confirmation
      * - Any incoming course overlaps in week+day+section with a MANUAL course -> require confirmation
      * - Any parse warnings -> require confirmation
-     * Otherwise (ordinary complete & conflict-free sync), safe to auto-apply non-destructively
-     * while reporting a clear summary.
+     * - User-customized start date or time slots differing from official -> require confirmation
      */
     fun evaluateSyncConfirmation(
         preview: ImportPreviewResult,
@@ -1040,43 +1052,22 @@ object JwxtSyncStateMachine {
         userCustomizedTimeSlots: Boolean = false
     ): SyncConfirmationDecision {
         val reasons = ArrayList<String>()
-        val courseMap = existingCourses.associateBy { it.id }
 
         val importedSessions = existingSessions.filter { it.source == SessionSource.IMPORTED }
         val manualSessions = existingSessions.filter { it.source == SessionSource.MANUAL }
 
-        val existingImportedKeys = importedSessions.mapNotNull { s ->
-            val c = courseMap[s.courseId] ?: return@mapNotNull null
-            ImportCourseCandidate(
-                name = c.name,
-                teacher = c.teacher,
-                location = s.location,
-                dayOfWeek = s.dayOfWeek,
-                startSection = s.startSection,
-                endSection = s.endSection,
-                weekMask = s.weekMask,
-                weekExpressionRaw = ""
-            ).semanticKey()
-        }.toSet()
-
-        val existingKeys = existingSessions.mapNotNull { s ->
-            val c = courseMap[s.courseId] ?: return@mapNotNull null
-            ImportCourseCandidate(
-                name = c.name,
-                teacher = c.teacher,
-                location = s.location,
-                dayOfWeek = s.dayOfWeek,
-                startSection = s.startSection,
-                endSection = s.endSection,
-                weekMask = s.weekMask,
-                weekExpressionRaw = ""
-            ).semanticKey()
-        }.toSet()
-
-        val incomingKeys = preview.candidates.map { it.semanticKey() }.toSet()
-        val newCandidates = preview.candidates.filter { it.semanticKey() !in existingKeys }
-        val unchangedCount = preview.candidates.size - newCandidates.size
-        val removedCount = existingImportedKeys.count { it !in incomingKeys }
+        val diff = ScheduleDiffEngine.computeDiff(
+            existingCourses = existingCourses,
+            existingSessions = existingSessions,
+            existingOverrides = existingOverrides,
+            incomingCandidates = preview.candidates
+        )
+        val completeness = DataCompletenessEvaluator.evaluate(
+            preview = preview,
+            existingCourses = existingCourses,
+            existingImportedSessions = importedSessions,
+            diff = diff
+        )
 
         if (preview.candidates.isEmpty()) {
             reasons.add("未解析到有效课程数据，已中止自动更新，请核对导出内容")
@@ -1084,8 +1075,10 @@ object JwxtSyncStateMachine {
 
         if (importedSessions.isEmpty()) {
             reasons.add("首次同步课表，请确认课程内容、开学日期与导入策略")
-        } else if (importedSessions.size >= 4 && preview.candidates.isNotEmpty() && preview.candidates.size * 2 < importedSessions.size) {
-            reasons.add("同步课程数量（${preview.candidates.size} 条）明显少于现有课表（${importedSessions.size} 条），请人工核对完整性")
+        } else if (completeness.status != CompletenessStatus.COMPLETE) {
+            for (r in completeness.reasons) {
+                if (r !in reasons) reasons.add(r)
+            }
         }
 
         val semesterChanged = isSemesterChanged(currentSemesterName, preview.detectedSemesterName)
@@ -1093,13 +1086,16 @@ object JwxtSyncStateMachine {
             reasons.add("检测到学期变更（当前「${currentSemesterName?.trim()}」→ 同步「${preview.detectedSemesterName?.trim()}」），请确认开学日期与导入策略")
         }
 
-        if (existingOverrides.isNotEmpty()) {
-            reasons.add("本地存在 ${existingOverrides.size} 条手动调课/修改记录，请确认导入策略以避免覆盖")
+        if (diff.conflicts.isNotEmpty()) {
+            reasons.add("检测到 ${diff.conflicts.size} 处官方排课变更与本地调课记录冲突，请选择处理方式")
+        } else if (existingOverrides.isNotEmpty()) {
+            reasons.add("本地存在 ${existingOverrides.size} 条手动调课/修改记录，请确认同步策略")
         }
 
-        // Check time overlap between new imported candidates and existing manual courses
+        // Check time overlap between newly added / time-changed candidates and existing manual courses
+        val checkCandidates = diff.added + diff.updated.map { it.incoming }
         var manualConflictCount = 0
-        for (cand in newCandidates) {
+        for (cand in checkCandidates) {
             val conflictsManual = manualSessions.any { m ->
                 m.dayOfWeek == cand.dayOfWeek &&
                     m.startSection <= cand.endSection &&
@@ -1113,7 +1109,10 @@ object JwxtSyncStateMachine {
         }
 
         if (preview.warnings.isNotEmpty()) {
-            reasons.add("解析过程产生 ${preview.warnings.size} 条提示信息，请核对")
+            val warnReason = "解析过程产生 ${preview.warnings.size} 条提示信息，请核对"
+            if (reasons.none { it.contains("告警") || it.contains("提示信息") }) {
+                reasons.add(warnReason)
+            }
         }
 
         // Protect user-calibrated start date & custom time slots from silent overwrite
@@ -1137,14 +1136,19 @@ object JwxtSyncStateMachine {
         return SyncConfirmationDecision(
             requiresConfirmation = reasons.isNotEmpty(),
             reasons = reasons,
-            addedCount = newCandidates.size,
-            unchangedCount = unchangedCount,
-            removedCount = removedCount,
+            addedCount = diff.addedCount,
+            unchangedCount = diff.unchangedCount,
+            updatedCount = diff.updatedCount,
+            removedCount = diff.removedCount,
             manualConflictCount = manualConflictCount,
             userOverrideCount = existingOverrides.size,
             semesterChanged = semesterChanged,
             startDateConflictWithUserCustom = startDateConflictWithUserCustom,
-            timeSlotsConflictWithUserCustom = timeSlotsConflictWithUserCustom
+            timeSlotsConflictWithUserCustom = timeSlotsConflictWithUserCustom,
+            completenessStatus = completeness.status,
+            allowDestructiveDelete = completeness.allowDestructiveDelete,
+            conflicts = diff.conflicts,
+            diffSummary = diff
         )
     }
 
