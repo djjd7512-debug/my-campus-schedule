@@ -232,6 +232,8 @@ fun JwxtSyncScreen(
     var syncRunId by remember { mutableIntStateOf(0) }
     var locateScheduleAttempts by remember { mutableIntStateOf(0) }
     var directScheduleNavAttempted by remember { mutableStateOf(false) }
+    var clickedPrintOnSchedulePage by remember { mutableStateOf(false) }
+    var exportOriginUrl by remember { mutableStateOf<String?>(null) }
     var printSubpageExportAttempted by remember { mutableStateOf(false) }
     var exportDownloadPending by remember { mutableStateOf(false) }
     var autoSyncEnabled by remember { mutableStateOf(true) }
@@ -357,6 +359,8 @@ fun JwxtSyncScreen(
         sessionVerified = false
         locateScheduleAttempts = 0
         directScheduleNavAttempted = false
+        clickedPrintOnSchedulePage = false
+        exportOriginUrl = null
         printSubpageExportAttempted = false
         autoSyncEnabled = true
         stage = SyncStage.AWAITING_USER_AUTH
@@ -447,6 +451,10 @@ fun JwxtSyncScreen(
     fun startPrintAndExport(wv: WebView, printSubpageOnly: Boolean) {
         val runId = nextRunId()
         exportDownloadPending = false
+        if (!printSubpageOnly) {
+            clickedPrintOnSchedulePage = false
+            exportOriginUrl = wv.url ?: currentUrl
+        }
         exportSubstepText = if (printSubpageOnly) {
             "已在打印预览页定位 Excel 导出入口…"
         } else {
@@ -604,6 +612,8 @@ fun JwxtSyncScreen(
                                         autoSyncEnabled = true
                                         locateScheduleAttempts = 0
                                         directScheduleNavAttempted = false
+                                        clickedPrintOnSchedulePage = false
+                                        exportOriginUrl = null
                                         printSubpageExportAttempted = false
                                         exportDownloadPending = false
                                         webViewRef?.let { wv ->
@@ -847,6 +857,8 @@ fun JwxtSyncScreen(
                                 sessionVerified = false
                                 locateScheduleAttempts = 0
                                 directScheduleNavAttempted = false
+                                clickedPrintOnSchedulePage = false
+                                exportOriginUrl = null
                                 printSubpageExportAttempted = false
                                 exportDownloadPending = false
                                 nextRunId()
@@ -911,14 +923,36 @@ fun JwxtSyncScreen(
                                         startLocateSchedule(wv)
                                     }
                                 }
-                                JwxtPageCategory.JWXT_SCHEDULE_PAGE -> {
+                                JwxtPageCategory.JWXT_MODULE_SHELL -> {
+                                    val navigatedDuringExport = stage == SyncStage.EXPORTING_EXCEL &&
+                                        !printSubpageExportAttempted &&
+                                        (clickedPrintOnSchedulePage || !url.equals(exportOriginUrl, ignoreCase = true))
                                     if (!sessionVerified) {
                                         probeJwxtSession(wv)
-                                    } else if (stage == SyncStage.EXPORTING_EXCEL &&
-                                        JwxtSyncStateMachine.isPrintSubpageUrl(url) &&
-                                        !printSubpageExportAttempted
-                                    ) {
+                                    } else if (navigatedDuringExport) {
                                         printSubpageExportAttempted = true
+                                        viewModel.logUrlDiag("EXPORT", "打印跳转至模块页完成，重新注入 Stage2 Excel 导出检测", url)
+                                        startPrintAndExport(wv, printSubpageOnly = true)
+                                    } else if (stage in setOf(
+                                            SyncStage.CHECKING_SESSION,
+                                            SyncStage.AWAITING_USER_AUTH,
+                                            SyncStage.VERIFYING_JWXT_SESSION,
+                                            SyncStage.LOCATING_SCHEDULE
+                                        )
+                                    ) {
+                                        // Entered module shell (e.g. /admin/indexMain/<id> after clicking 「我的课表」) -> wait for inner schedule iframe/controls
+                                        startWaitScheduleReady(wv)
+                                    }
+                                }
+                                JwxtPageCategory.JWXT_SCHEDULE_PAGE -> {
+                                    val navigatedDuringExport = stage == SyncStage.EXPORTING_EXCEL &&
+                                        !printSubpageExportAttempted &&
+                                        (JwxtSyncStateMachine.isPrintSubpageUrl(url) || clickedPrintOnSchedulePage || !url.equals(exportOriginUrl, ignoreCase = true))
+                                    if (!sessionVerified) {
+                                        probeJwxtSession(wv)
+                                    } else if (navigatedDuringExport) {
+                                        printSubpageExportAttempted = true
+                                        viewModel.logUrlDiag("EXPORT", "打印跳转至课表/打印子页完成，重新注入 Stage2 Excel 导出检测", url)
                                         startPrintAndExport(wv, printSubpageOnly = true)
                                     } else if (stage in setOf(
                                             SyncStage.CHECKING_SESSION,
@@ -931,11 +965,12 @@ fun JwxtSyncScreen(
                                     }
                                 }
                                 JwxtPageCategory.JWXT_APP -> {
-                                    if (stage == SyncStage.EXPORTING_EXCEL &&
-                                        JwxtSyncStateMachine.isPrintSubpageUrl(url) &&
-                                        !printSubpageExportAttempted
-                                    ) {
+                                    val navigatedDuringExport = stage == SyncStage.EXPORTING_EXCEL &&
+                                        !printSubpageExportAttempted &&
+                                        (JwxtSyncStateMachine.isPrintSubpageUrl(url) || clickedPrintOnSchedulePage || !url.equals(exportOriginUrl, ignoreCase = true))
+                                    if (navigatedDuringExport) {
                                         printSubpageExportAttempted = true
+                                        viewModel.logUrlDiag("EXPORT", "打印跳转至子页完成，重新注入 Stage2 Excel 导出检测", url)
                                         startPrintAndExport(wv, printSubpageOnly = true)
                                     } else if (!sessionVerified && !url.contains("caslogin", ignoreCase = true)) {
                                         probeJwxtSession(wv)
@@ -976,11 +1011,13 @@ fun JwxtSyncScreen(
                                 sessionVerified = true
                                 locateScheduleAttempts = 0
                                 directScheduleNavAttempted = false
+                                clickedPrintOnSchedulePage = false
                                 printSubpageExportAttempted = false
                                 val curCat = JwxtSyncStateMachine.classifyUrl(wv.url ?: currentUrl)
                                 when (curCat) {
-                                    JwxtPageCategory.JWXT_SCHEDULE_PAGE -> {
-                                        viewModel.logDiag("NAV", "教务会话有效且已在个人课表页，直接等待课表就绪")
+                                    JwxtPageCategory.JWXT_SCHEDULE_PAGE,
+                                    JwxtPageCategory.JWXT_MODULE_SHELL -> {
+                                        viewModel.logDiag("NAV", "教务会话有效且已在课表模块页，直接等待课表就绪")
                                         startWaitScheduleReady(wv)
                                     }
                                     JwxtPageCategory.JWXT_HOME -> {
@@ -1009,6 +1046,9 @@ fun JwxtSyncScreen(
                             viewModel.logDiag("NAV", "自动定位「我的课表」: outcome=$outcome | $diag")
                             val wv = webViewRef ?: return@buildSyncWebView
                             when (outcome) {
+                                "clicked_menu_nav" -> {
+                                    // Informational progress log: clicked 「我的课表」 on /admin; keep waiting for iframe load or navigation
+                                }
                                 "already_in_frame", "clicked_menu_iframe" -> {
                                     startWaitScheduleReady(wv)
                                 }
@@ -1034,6 +1074,13 @@ fun JwxtSyncScreen(
                             val wv = webViewRef ?: return@buildSyncWebView
                             if (ready) {
                                 startPrintAndExport(wv, printSubpageOnly = false)
+                            } else if (!directScheduleNavAttempted &&
+                                JwxtSyncStateMachine.classifyUrl(wv.url ?: currentUrl) == JwxtPageCategory.JWXT_MODULE_SHELL
+                            ) {
+                                directScheduleNavAttempted = true
+                                stage = SyncStage.LOCATING_SCHEDULE
+                                viewModel.logDiag("NAV", "模块页未检测到个人课表控件，回退直接打开官方个人课表入口 queryKbForXsd")
+                                wv.loadUrl(JwxtSyncStateMachine.JWXT_QUERY_KB_URL)
                             } else {
                                 enterManualAssist(
                                     reasonLog = "等待课表数据/打印入口加载超时 ($diag)",
@@ -1049,7 +1096,11 @@ fun JwxtSyncScreen(
                             val wv = webViewRef
                             when (step) {
                                 "clicked_print" -> {
+                                    clickedPrintOnSchedulePage = true
                                     exportSubstepText = "已点击「打印」，正在定位 Excel 导出选项…"
+                                }
+                                "clicked_subpage_export_menu" -> {
+                                    exportSubstepText = "已点击打印页「导出」入口，正在定位 Excel 选项…"
                                 }
                                 "clicked_direct_excel", "clicked_print_excel", "clicked_subpage_excel" -> {
                                     exportDownloadPending = true
@@ -1057,10 +1108,12 @@ fun JwxtSyncScreen(
                                 }
                                 "no_print_or_export", "print_submenu_not_found", "subpage_excel_not_found" -> {
                                     val curCat = JwxtSyncStateMachine.classifyUrl(wv?.url ?: currentUrl)
-                                    if (!directScheduleNavAttempted && wv != null && curCat == JwxtPageCategory.JWXT_HOME) {
+                                    if (!directScheduleNavAttempted && wv != null &&
+                                        (curCat == JwxtPageCategory.JWXT_HOME || curCat == JwxtPageCategory.JWXT_MODULE_SHELL)
+                                    ) {
                                         directScheduleNavAttempted = true
                                         stage = SyncStage.LOCATING_SCHEDULE
-                                        viewModel.logDiag("EXPORT", "当前主页视图未定位到打印导出入口，尝试直接打开 queryKbForXsd")
+                                        viewModel.logDiag("EXPORT", "当前视图未定位到打印导出入口，尝试直接打开 queryKbForXsd")
                                         wv.loadUrl(JwxtSyncStateMachine.JWXT_QUERY_KB_URL)
                                     } else {
                                         enterManualAssist(
@@ -1674,8 +1727,15 @@ private fun buildSyncWebView(
                     val target = req?.url?.toString()
                     val isGet = req?.method.equals("GET", ignoreCase = true)
                     if (isGet && !target.isNullOrBlank() && (target.startsWith("https://") || target.startsWith("http://"))) {
+                        val ref = webView.url
                         viewModel.logUrlDiag("NAV", "target=_blank 重定向至同窗口", target)
-                        webView.loadUrl(target)
+                        if (!ref.isNullOrBlank() && JwxtOnlineImportConfig.isHttpsUrl(ref) &&
+                            JwxtOnlineImportConfig.isOfficialSchoolHost(JwxtOnlineImportConfig.extractDisplayHost(ref))
+                        ) {
+                            webView.loadUrl(target, mapOf("Referer" to ref))
+                        } else {
+                            webView.loadUrl(target)
+                        }
                         releasePopupLater(0L)
                         return true
                     }

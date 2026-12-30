@@ -77,7 +77,8 @@ class JwxtSyncFlowTest {
         assertEquals(JwxtPageCategory.GATEWAY, JwxtSyncStateMachine.classifyUrl("https://zts.ccsut.cn/portal/shortcut.html?t=abc"))
         assertEquals(JwxtPageCategory.PORTAL_HOME, JwxtSyncStateMachine.classifyUrl("https://ehall.ccsut.cn/"))
         assertEquals(JwxtPageCategory.JWXT_HOME, JwxtSyncStateMachine.classifyUrl("https://tls.ccsut.cn/admin?sfjrxk=1"))
-        assertEquals(JwxtPageCategory.JWXT_HOME, JwxtSyncStateMachine.classifyUrl("https://tls.ccsut.cn/admin/indexMain/d8184de78b624cffb8abb3cad774121d"))
+        assertEquals(JwxtPageCategory.JWXT_MODULE_SHELL, JwxtSyncStateMachine.classifyUrl("https://tls.ccsut.cn/admin/indexMain/d8184de78b624cffb8abb3cad774121d"))
+        assertEquals(JwxtPageCategory.JWXT_MODULE_SHELL, JwxtSyncStateMachine.classifyUrl("https://tls.ccsut.cn/admin/indexMain/b3205e6900c846d1acfdc9f5bcb086ae"))
         assertEquals(JwxtPageCategory.JWXT_SCHEDULE_PAGE, JwxtSyncStateMachine.classifyUrl("https://tls.ccsut.cn/admin/pkgl/xskb/queryKbForXsd"))
         assertEquals(JwxtPageCategory.JWXT_SCHEDULE_PAGE, JwxtSyncStateMachine.classifyUrl("https://tls.ccsut.cn/admin/pkgl/xskb/printKb"))
         assertEquals(JwxtPageCategory.JWXT_APP, JwxtSyncStateMachine.classifyUrl("https://tls.ccsut.cn/admin/caslogin"))
@@ -364,6 +365,9 @@ class JwxtSyncFlowTest {
 
         assertTrue("Export script must support 打印 -> Excel flow", printJs.contains("打印") && printJs.contains("excel"))
         assertTrue("Export script must exclude PDF exports", printJs.contains("pdf"))
+        assertTrue("Export script must exclude unrelated print links and global nav", printJs.contains("isInsideGlobalNavigation") && printJs.contains("成绩"))
+        assertTrue("Locate script must ignore /admin dashboard mini-timetable without sem control", locateJs.contains("isDashboardHomeDoc"))
+        assertTrue("Subpage export script must support generic export dropdown -> Excel", subpageJs.contains("clicked_subpage_export_menu"))
         assertTrue("Export script must support format radio/select dialogs", printJs.contains("trySelectExcelFormatAndConfirm"))
     }
 

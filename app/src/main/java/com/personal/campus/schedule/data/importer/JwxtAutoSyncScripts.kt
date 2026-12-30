@@ -140,6 +140,52 @@ object JwxtAutoSyncScripts {
             }
             return false;
         }
+        function isDashboardHomeDoc(doc) {
+            if (!doc) return false;
+            try {
+                var p = String((doc.location && doc.location.pathname) || '').toLowerCase();
+                return p === '/admin' || p === '/admin/' || p === '/admin/index' || p === '/admin/home';
+            } catch (e) {
+                return false;
+            }
+        }
+        function isInsideGlobalNavigation(el) {
+            if (!el || !el.closest) return false;
+            return Boolean(el.closest(
+                'nav, aside, .sidebar, .side-menu, #side-menu, .left-menu, .nav-menu, .el-menu, .ant-menu, .layui-side, .layui-nav, .header-nav, .top-menu, .portal-menu'
+            ));
+        }
+        function hasSemesterControlInDoc(doc) {
+            if (!doc) return false;
+            try {
+                var semInputs = doc.querySelectorAll(
+                    '#xnxq, select[name*="xnxq" i], select[id*="xnxq" i], input[id*="xnxq" i], input[name*="xnxq" i], ' +
+                    '.layui-select-title input, .el-select input, .ant-select-selection-item, select'
+                );
+                for (var s = 0; s < semInputs.length; s++) {
+                    var el = semInputs[s];
+                    var tag = (el.tagName || '').toLowerCase();
+                    if (tag === 'select') {
+                        var opts = el.options ? el.options.length : 0;
+                        var idName = ((el.id || '') + ' ' + (el.name || '')).toLowerCase();
+                        var selectedText = (opts > 0 && el.selectedIndex >= 0 && el.options[el.selectedIndex])
+                            ? normText(el.options[el.selectedIndex].text || el.options[el.selectedIndex].value || '')
+                            : '';
+                        if (opts > 0 && (idName.indexOf('xnxq') !== -1 || /\d{4}-\d{4}/.test(selectedText) || selectedText.indexOf('学期') !== -1)) {
+                            return true;
+                        }
+                    } else {
+                        var val = normText(el.value || el.innerText || '');
+                        var idN = ((el.id || '') + ' ' + (el.name || '')).toLowerCase();
+                        if ((idN.indexOf('xnxq') !== -1 && val.length >= 4) ||
+                            (/\d{4}-\d{4}/.test(val) && (val.indexOf('学期') !== -1 || /\d{4}-\d{4}-[12]/.test(val)))) {
+                            return true;
+                        }
+                    }
+                }
+            } catch (e) {}
+            return false;
+        }
         function isScheduleDoc(doc) {
             if (!doc) return false;
             try {
@@ -148,8 +194,14 @@ object JwxtAutoSyncScripts {
                     return true;
                 }
             } catch (e) {}
+            var hasSem = hasSemesterControlInDoc(doc);
+            // The /admin dashboard home hosts a mini weekly timetable widget without a semester selector;
+            // NEVER mistake the /admin dashboard itself for the full Personal Schedule page.
+            if (isDashboardHomeDoc(doc)) {
+                return Boolean(doc.querySelector('input[id="xhid"], input[name="xhid"]') && hasSem);
+            }
             try {
-                if (doc.querySelector('#xnxq, select[name*="xnxq" i], input[id="xhid"], input[name="xhid"]')) {
+                if (doc.querySelector('#xnxq, select[name*="xnxq" i], input[id="xhid"], input[name="xhid"]') || hasSem) {
                     return true;
                 }
                 var tables = doc.querySelectorAll('table');
@@ -165,6 +217,7 @@ object JwxtAutoSyncScripts {
         }
         function inspectScheduleSignals(docs) {
             var hasScheduleFrame = false;
+            var schedInIframe = false;
             var hasSemesterControl = false;
             var hasCourseGrid = false;
             var populatedCells = 0;
@@ -175,26 +228,18 @@ object JwxtAutoSyncScripts {
 
             for (var d = 0; d < docs.length; d++) {
                 var doc = docs[d];
-                if (isScheduleDoc(doc)) hasScheduleFrame = true;
-                try {
-                    var semInputs = doc.querySelectorAll('#xnxq, select[name*="xnxq" i], select[id*="xnxq" i], input[id="xnxq"], input[name="xnxq"], select');
-                    for (var s = 0; s < semInputs.length; s++) {
-                        var el = semInputs[s];
-                        var tag = (el.tagName || '').toLowerCase();
-                        if (tag === 'select') {
-                            var opts = el.options ? el.options.length : 0;
-                            var idName = ((el.id || '') + ' ' + (el.name || '')).toLowerCase();
-                            var selectedText = (opts > 0 && el.selectedIndex >= 0 && el.options[el.selectedIndex])
-                                ? normText(el.options[el.selectedIndex].text || el.options[el.selectedIndex].value || '')
-                                : '';
-                            if (opts > 0 && (idName.indexOf('xnxq') !== -1 || /\d{4}-\d{4}/.test(selectedText) || selectedText.indexOf('学期') !== -1)) {
-                                hasSemesterControl = true;
-                            }
-                        } else if (normText(el.value || '').length >= 4) {
-                            hasSemesterControl = true;
-                        }
-                    }
-                } catch (e) {}
+                var isSched = isScheduleDoc(doc);
+                if (isSched) {
+                    hasScheduleFrame = true;
+                    if (d > 0) schedInIframe = true;
+                }
+                // Ignore the /admin dashboard's own mini-timetable and global portal links
+                if (isDashboardHomeDoc(doc) && !isSched) {
+                    continue;
+                }
+                if (hasSemesterControlInDoc(doc)) {
+                    hasSemesterControl = true;
+                }
                 try {
                     var tables = doc.querySelectorAll('table');
                     for (var t = 0; t < tables.length; t++) {
@@ -240,6 +285,7 @@ object JwxtAutoSyncScripts {
             }
             return {
                 frames: docs.length,
+                schedInIframe: schedInIframe,
                 hasScheduleFrame: hasScheduleFrame,
                 hasSemesterControl: hasSemesterControl,
                 hasCourseGrid: hasCourseGrid,
@@ -259,11 +305,13 @@ object JwxtAutoSyncScripts {
         }
         function scoreDirectExcelElement(el) {
             if (!isElementVisible(el)) return -1;
+            if (isInsideGlobalNavigation(el)) return -1;
             var label = getElementLabel(el);
             var onclickAttr = String((el.getAttribute && el.getAttribute('onclick')) || '');
             var hrefAttr = String((el.getAttribute && el.getAttribute('href')) || '');
             var dataAttr = String((el.getAttribute && (el.getAttribute('data-url') || el.getAttribute('data-type') || el.getAttribute('data-action'))) || '');
-            var attrBlob = onclickAttr + ' ' + hrefAttr + ' ' + dataAttr;
+            var idCls = String((el.id || '') + ' ' + (el.className || ''));
+            var attrBlob = onclickAttr + ' ' + hrefAttr + ' ' + dataAttr + ' ' + idCls;
             if (!label && !attrBlob.trim()) return -1;
             if (isExcludedExportLabel(label, attrBlob)) return -1;
             var lowLabel = label.toLowerCase();
@@ -273,7 +321,7 @@ object JwxtAutoSyncScripts {
                 score = 100;
             } else if (/导出课表|课表导出|导出个人课表|导出excel|excel导出/.test(lowLabel)) {
                 score = 95;
-            } else if (/export.*excel|excel.*export|dckb|kbdc|exportkb|kbexport|down.*xls|\.xlsx?\b/i.test(attrBlob)) {
+            } else if (/export.*excel|excel.*export|dckb|kbdc|exportkb|kbexport|down.*xls|\.xlsx?\b|file-excel|icon-excel|btn-excel/i.test(attrBlob)) {
                 score = 88;
             }
             if (score > 0 && label.length > 24) score -= 25;
@@ -296,12 +344,17 @@ object JwxtAutoSyncScripts {
         }
         function scorePrintElement(el) {
             if (!isElementVisible(el)) return -1;
+            if (isInsideGlobalNavigation(el)) return -1;
             var label = getElementLabel(el);
             var onclickAttr = String((el.getAttribute && el.getAttribute('onclick')) || '');
+            var hrefAttr = String((el.getAttribute && (el.getAttribute('href') || el.getAttribute('data-url') || el.getAttribute('lay-href'))) || '').toLowerCase();
             var idCls = String((el.id || '') + ' ' + (el.className || ''));
             var lowLabel = label.toLowerCase();
             if (!label && !/print|dykb/i.test(onclickAttr + ' ' + idCls)) return -1;
-            if (/打印设置|打印说明|取消|关闭/.test(lowLabel)) return -1;
+            // Reject portal module navigation links (/admin/indexMain/...) unless explicitly schedule-related inside a schedule doc,
+            // and always reject unrelated print entries (grades, certificates, exams, etc.)
+            if (hrefAttr.indexOf('/admin/indexmain/') !== -1 && lowLabel.indexOf('课表') === -1) return -1;
+            if (/成绩|证明|学籍|准考证|报名|登记|申请|考表|考试|发票|收费|通知|报告|培养|计划|打印设置|打印说明|打印中心|取消|关闭/.test(lowLabel)) return -1;
             if (label.length > 24) return -1;
             var score = -1;
             if (lowLabel.indexOf('打印') !== -1 && lowLabel.indexOf('导出') !== -1) {
@@ -340,6 +393,7 @@ object JwxtAutoSyncScripts {
         }
         function formatSignalsDiag(sig) {
             return 'frames=' + sig.frames +
+                ' iframeSched=' + Boolean(sig.schedInIframe) +
                 ' schedDoc=' + sig.hasScheduleFrame +
                 ' sem=' + sig.hasSemesterControl +
                 ' grid=' + sig.hasCourseGrid +
@@ -405,24 +459,25 @@ object JwxtAutoSyncScripts {
                 var href = String((el.getAttribute && (el.getAttribute('href') || el.getAttribute('data-url') || el.getAttribute('lay-href') || el.getAttribute('data-href'))) || '');
                 var onclickAttr = String((el.getAttribute && el.getAttribute('onclick')) || '');
                 var urlBlob = (href + ' ' + onclickAttr).toLowerCase();
-                if (label.length > 26 && !/querykbforxsd|\/xskb/.test(urlBlob)) return -1;
+                if (label.length > 26 && !/querykbforxsd|\/xskb/.test(urlBlob)) return null;
 
                 var visible = isElementVisible(el);
                 var score = -1;
-                if (label === '我的课表') score = 120;
-                else if (label === '个人课表' || label === '学生个人课表' || label === '学期理论课表') score = 110;
-                else if (label === '学生课表' || label === '本学期课表') score = 100;
-                else if (label.indexOf('我的课表') !== -1 || label.indexOf('个人课表') !== -1) score = 95;
-                else if (/querykbforxsd/.test(urlBlob)) score = 115;
-                else if (/\/pkgl\/xskb/.test(urlBlob) && label.indexOf('班级') === -1 && label.indexOf('全校') === -1) score = 90;
-                else if (label === '课表查询' || label === '查看课表') score = 70;
+                var kw = '';
+                if (label === '我的课表') { score = 140; kw = '我的课表'; }
+                else if (label === '个人课表' || label === '学生个人课表' || label === '学期理论课表' || label === '本学期课表') { score = 125; kw = '个人课表'; }
+                else if (label === '学生课表' || label === '学期课表') { score = 110; kw = '学生课表'; }
+                else if (label.indexOf('我的课表') !== -1 || label.indexOf('个人课表') !== -1) { score = 105; kw = '含个人课表'; }
+                else if (/querykbforxsd/.test(urlBlob)) { score = 130; kw = 'queryKbForXsd'; }
+                else if (/\/pkgl\/xskb/.test(urlBlob) && label.indexOf('班级') === -1 && label.indexOf('全校') === -1) { score = 95; kw = 'xskb'; }
+                else if (label === '课表查询' || label === '查看课表' || label === '完整课表') { score = 75; kw = '课表查询'; }
 
-                if (score <= 0) return -1;
+                if (score <= 0) return null;
                 if (visible) score += 20;
                 var tag = (el.tagName || '').toLowerCase();
                 if (tag === 'a' || tag === 'button') score += 12;
                 else if (tag === 'li') score += 4;
-                return score;
+                return { score: score, kw: kw };
             }
 
             function findBestMenu(docs) {
@@ -432,10 +487,10 @@ object JwxtAutoSyncScripts {
                     try {
                         var nodes = docs[d].querySelectorAll('a, button, li, [role="menuitem"], [role="treeitem"], [data-url], [lay-href], [onclick], div.menu-item, span');
                         for (var i = 0; i < nodes.length; i++) {
-                            var s = scoreScheduleMenuEntry(nodes[i]);
-                            if (s > bestScore) {
-                                bestScore = s;
-                                best = { el: nodes[i], score: s, visible: isElementVisible(nodes[i]), tag: (nodes[i].tagName || '').toLowerCase() };
+                            var m = scoreScheduleMenuEntry(nodes[i]);
+                            if (m && m.score > bestScore) {
+                                bestScore = m.score;
+                                best = { el: nodes[i], score: m.score, kw: m.kw, visible: isElementVisible(nodes[i]), tag: (nodes[i].tagName || '').toLowerCase() };
                             }
                         }
                     } catch (e) {}
@@ -506,6 +561,9 @@ object JwxtAutoSyncScripts {
                     var best = findBestMenu(docs);
                     if (best && best.visible) {
                         clickedMenu = true;
+                        if (window.JwxtSyncBridge && JwxtSyncBridge.reportScheduleLocated) {
+                            JwxtSyncBridge.reportScheduleLocated($runId, 'clicked_menu_nav', 'kw=' + best.kw + ' tag=' + best.tag + ' score=' + best.score);
+                        }
                         activateElement(best.el);
                         // Immediately attach load listeners to any synchronously inserted iframe
                         attachObservers(collectSameOriginDocs(document));
@@ -616,17 +674,19 @@ object JwxtAutoSyncScripts {
                 var sig = inspectScheduleSignals(docs);
                 var hasAction = sig.hasPrintBtn || sig.hasDirectExcelBtn;
 
-                // Strong readiness: data cells loaded (or explicit empty notice) + action button visible + no loader
+                // Full readiness: semester selector + course data (or explicit empty notice) + Print/Export action + no loader
                 var stronglyReady = !sig.hasLoading && hasAction &&
+                    sig.hasSemesterControl &&
                     (sig.populatedCells > 0 || sig.hasEmptyNotice) &&
-                    (sig.hasCourseGrid || sig.hasSemesterControl || sig.hasScheduleFrame);
+                    (sig.hasCourseGrid || sig.hasScheduleFrame);
 
                 if (stronglyReady) {
+                    if (quietEmptyTimer) { clearTimeout(quietEmptyTimer); quietEmptyTimer = null; }
                     if (settleTimer) clearTimeout(settleTimer);
                     settleTimer = setTimeout(function() {
                         if (!finished && isActiveRun($runId)) {
                             var finalSig = inspectScheduleSignals(collectSameOriginDocs(document));
-                            if (!finalSig.hasLoading && (finalSig.hasPrintBtn || finalSig.hasDirectExcelBtn)) {
+                            if (!finalSig.hasLoading && finalSig.hasSemesterControl && (finalSig.hasPrintBtn || finalSig.hasDirectExcelBtn)) {
                                 finish(true, 'ready ' + formatSignalsDiag(finalSig));
                             }
                         }
@@ -634,24 +694,40 @@ object JwxtAutoSyncScripts {
                     return;
                 }
 
-                // Grid + semester + action exist, no loader, waiting for async rows or quiet confirmation
+                // Grid + semester + action exist, no loader, waiting for async rows or empty confirmation
                 var structuralReady = !sig.hasLoading && hasAction && sig.hasCourseGrid && sig.hasSemesterControl;
                 if (structuralReady && !quietEmptyTimer) {
                     quietEmptyTimer = setTimeout(function() {
                         if (!finished && isActiveRun($runId)) {
                             var finalSig = inspectScheduleSignals(collectSameOriginDocs(document));
-                            if (!finalSig.hasLoading && (finalSig.hasPrintBtn || finalSig.hasDirectExcelBtn)) {
+                            if (!finalSig.hasLoading && finalSig.hasSemesterControl && (finalSig.hasPrintBtn || finalSig.hasDirectExcelBtn)) {
                                 finish(true, 'settled ' + formatSignalsDiag(finalSig));
                             }
                         }
                     }, 1200);
+                    return;
+                }
+
+                // If we are on a verified non-dashboard schedule doc with loaded course cells & action,
+                // wait patiently (2500ms of DOM quietness) for a late semester selector before proceeding without sem
+                var dataReadyWithoutSem = !sig.hasLoading && hasAction && sig.hasScheduleFrame &&
+                    sig.hasCourseGrid && (sig.populatedCells > 0 || sig.hasEmptyNotice) && !sig.hasSemesterControl;
+                if (dataReadyWithoutSem && !quietEmptyTimer) {
+                    quietEmptyTimer = setTimeout(function() {
+                        if (!finished && isActiveRun($runId)) {
+                            var finalSig = inspectScheduleSignals(collectSameOriginDocs(document));
+                            if (!finalSig.hasLoading && (finalSig.hasPrintBtn || finalSig.hasDirectExcelBtn)) {
+                                finish(true, (finalSig.hasSemesterControl ? 'ready ' : 'settled-without-sem ') + formatSignalsDiag(finalSig));
+                            }
+                        }
+                    }, 2500);
                 }
             }
 
             deadlineTimer = setTimeout(function() {
                 if (!finished && isActiveRun($runId)) {
                     var finalSig = inspectScheduleSignals(collectSameOriginDocs(document));
-                    if (!finalSig.hasLoading && (finalSig.hasPrintBtn || finalSig.hasDirectExcelBtn)) {
+                    if (!finalSig.hasLoading && finalSig.hasScheduleFrame && (finalSig.hasPrintBtn || finalSig.hasDirectExcelBtn)) {
                         finish(true, 'action-ready-at-deadline ' + formatSignalsDiag(finalSig));
                     } else {
                         finish(false, 'timeout ' + formatSignalsDiag(finalSig));
@@ -680,7 +756,7 @@ object JwxtAutoSyncScripts {
     fun buildPrintAndExportScript(
         runId: Int,
         printSubpageOnly: Boolean = false,
-        submenuTimeoutMs: Int = 8500
+        submenuTimeoutMs: Int = if (printSubpageOnly) 12000 else 8500
     ): String = """
         (function() {
             $COMMON_DOM_HELPERS
@@ -689,7 +765,9 @@ object JwxtAutoSyncScripts {
             var observers = [];
             var deadlineTimer = null;
             var hoverRetryTimer = null;
+            var genericExportSettleTimer = null;
             var preClickNodes = [];
+            var clickedGenericExportEl = null;
             var selectedFormatAlready = false;
 
             function cleanup() {
@@ -699,6 +777,7 @@ object JwxtAutoSyncScripts {
                 observers = [];
                 if (deadlineTimer) { clearTimeout(deadlineTimer); deadlineTimer = null; }
                 if (hoverRetryTimer) { clearTimeout(hoverRetryTimer); hoverRetryTimer = null; }
+                if (genericExportSettleTimer) { clearTimeout(genericExportSettleTimer); genericExportSettleTimer = null; }
             }
             registerCleanup($runId, cleanup);
 
@@ -739,11 +818,13 @@ object JwxtAutoSyncScripts {
 
             function scoreStage2ExcelElement(el, preferNewOrOverlay) {
                 if (!isElementVisible(el)) return -1;
+                if (isInsideGlobalNavigation(el)) return -1;
                 var label = getElementLabel(el);
                 var onclickAttr = String((el.getAttribute && el.getAttribute('onclick')) || '');
                 var hrefAttr = String((el.getAttribute && el.getAttribute('href')) || '');
                 var dataAttr = String((el.getAttribute && (el.getAttribute('data-url') || el.getAttribute('data-type') || el.getAttribute('data-format'))) || '');
-                var attrBlob = onclickAttr + ' ' + hrefAttr + ' ' + dataAttr;
+                var idCls = String((el.id || '') + ' ' + (el.className || ''));
+                var attrBlob = onclickAttr + ' ' + hrefAttr + ' ' + dataAttr + ' ' + idCls;
                 if (!label && !attrBlob.trim()) return -1;
                 if (isExcludedExportLabel(label, attrBlob)) return -1;
                 if (label.length > 28) return -1;
@@ -752,17 +833,22 @@ object JwxtAutoSyncScripts {
                 var isNew = preClickNodes.indexOf(el) === -1;
                 var inOverlay = isInsideOverlayContainer(el);
                 var score = -1;
+                var explicitExcel = false;
 
                 if ((low.indexOf('excel') !== -1 || low.indexOf('.xls') !== -1 || low.indexOf('表格') !== -1) &&
                     (low.indexOf('导出') !== -1 || low.indexOf('下载') !== -1 || low.indexOf('保存') !== -1 || low.indexOf('输出') !== -1 ||
+                     low.indexOf('原样') !== -1 || low.indexOf('分页') !== -1 ||
                      low === 'excel' || low === 'xls' || low === 'xlsx' || low === 'excel表格')) {
                     score = 110;
+                    explicitExcel = true;
                 } else if (/导出课表|课表导出|导出excel|excel导出|导出xls|导出xlsx/.test(low)) {
                     score = 105;
-                } else if (/export.*excel|excel.*export|dckb|kbdc|exportkb|kbexport|down.*xls|\.xlsx?\b/i.test(attrBlob)) {
+                    explicitExcel = true;
+                } else if (/export.*excel|excel.*export|dckb|kbdc|exportkb|kbexport|down.*xls|\.xlsx?\b|file-excel|icon-excel|btn-excel/i.test(attrBlob)) {
                     score = 96;
+                    explicitExcel = true;
                 } else if ((isNew || inOverlay || $printSubpageOnly) &&
-                    (low === '导出' || low === '下载' || low === '确认导出' || low === '确定导出' || low === '下载课表')) {
+                    (low === '导出' || low === '输出' || low === '下载' || low === '确认导出' || low === '确定导出' || low === '下载课表')) {
                     score = 84;
                 }
 
@@ -772,7 +858,7 @@ object JwxtAutoSyncScripts {
                 var tag = (el.tagName || '').toLowerCase();
                 if (tag === 'button' || tag === 'a') score += 10;
                 else if (tag === 'li') score += 4;
-                return score;
+                return { score: score, explicitExcel: explicitExcel };
             }
 
             function trySelectExcelFormatAndConfirm(docs) {
@@ -838,25 +924,55 @@ object JwxtAutoSyncScripts {
                 return null;
             }
 
-            function findStage2Excel(docs, preferNewOrOverlay) {
+            function findStage2Excel(docs, preferNewOrOverlay, requireExplicitExcel) {
                 var best = null;
                 var bestScore = 0;
                 for (var d = 0; d < docs.length; d++) {
                     try {
                         var nodes = docs[d].querySelectorAll(
                             'a, button, input[type="button"], input[type="submit"], [role="button"], [role="menuitem"], ' +
-                            '[role="option"], .dropdown-item, .el-dropdown-menu__item, .ant-dropdown-menu-item, li, span'
+                            '[role="option"], .dropdown-item, .el-dropdown-menu__item, .ant-dropdown-menu-item, li, span, div[onclick]'
                         );
                         for (var i = 0; i < nodes.length; i++) {
-                            var sc = scoreStage2ExcelElement(nodes[i], preferNewOrOverlay);
-                            if (sc > bestScore) {
-                                bestScore = sc;
-                                best = { el: nodes[i], score: sc, tag: (nodes[i].tagName || '').toLowerCase() };
+                            if (clickedGenericExportEl && nodes[i] === clickedGenericExportEl) continue;
+                            var res = scoreStage2ExcelElement(nodes[i], preferNewOrOverlay);
+                            if (res && typeof res === 'object') {
+                                if (requireExplicitExcel && !res.explicitExcel) continue;
+                                if (res.score > bestScore) {
+                                    bestScore = res.score;
+                                    best = {
+                                        el: nodes[i],
+                                        score: res.score,
+                                        explicitExcel: res.explicitExcel,
+                                        tag: (nodes[i].tagName || '').toLowerCase()
+                                    };
+                                }
                             }
                         }
                     } catch (e) {}
                 }
                 return best;
+            }
+
+            function collectSubpageDiag(docs) {
+                var sig = inspectScheduleSignals(docs);
+                var btnCount = 0;
+                var hasExportWord = false;
+                var hasExcelMarker = false;
+                for (var d = 0; d < docs.length; d++) {
+                    try {
+                        var controls = docs[d].querySelectorAll('a, button, input[type="button"], input[type="submit"], [role="button"]');
+                        for (var i = 0; i < controls.length; i++) {
+                            if (!isElementVisible(controls[i])) continue;
+                            btnCount++;
+                            var lbl = getElementLabel(controls[i]).toLowerCase();
+                            var cls = String((controls[i].id || '') + ' ' + (controls[i].className || '') + ' ' + ((controls[i].getAttribute && controls[i].getAttribute('onclick')) || '')).toLowerCase();
+                            if (lbl.indexOf('导出') !== -1 || cls.indexOf('export') !== -1) hasExportWord = true;
+                            if (lbl.indexOf('excel') !== -1 || lbl.indexOf('xls') !== -1 || cls.indexOf('excel') !== -1 || cls.indexOf('xls') !== -1) hasExcelMarker = true;
+                        }
+                    } catch (e) {}
+                }
+                return formatSignalsDiag(sig) + ' visCtrls=' + btnCount + ' hasExportWord=' + hasExportWord + ' hasExcelMarker=' + hasExcelMarker;
             }
 
             function attachStage2Observers(docs) {
@@ -891,19 +1007,34 @@ object JwxtAutoSyncScripts {
                 attachStage2Observers(docs);
                 if (hasBlockingLoader(docs)) return;
 
-                var cand = findStage2Excel(docs, !$printSubpageOnly);
+                var requireExplicit = Boolean(clickedGenericExportEl);
+                var cand = findStage2Excel(docs, !$printSubpageOnly || requireExplicit, requireExplicit);
                 if (cand) {
+                    if ($printSubpageOnly && !cand.explicitExcel && !clickedGenericExportEl) {
+                        // On print preview subpages (e.g. FineReport), a generic 「导出」 button may either download directly
+                        // OR open an [Excel / PDF / Word] submenu. Click it and keep observing briefly for an explicit Excel option!
+                        clickedGenericExportEl = cand.el;
+                        preClickNodes = snapshotVisibleNodes(docs);
+                        activateElement(cand.el);
+                        reportStep('clicked_subpage_export_menu', 'tag=' + cand.tag + ' score=' + cand.score + ' frames=' + docs.length);
+                        genericExportSettleTimer = setTimeout(function() {
+                            if (!finished && isActiveRun($runId)) {
+                                finishStep('clicked_subpage_excel', 'mode=generic-direct tag=' + cand.tag + ' frames=' + collectSameOriginDocs(document).length);
+                            }
+                        }, 2800);
+                        return;
+                    }
                     activateElement(cand.el);
                     finishStep(
                         $printSubpageOnly ? 'clicked_subpage_excel' : 'clicked_print_excel',
-                        'tag=' + cand.tag + ' score=' + cand.score + ' frames=' + docs.length
+                        'tag=' + cand.tag + ' score=' + cand.score + ' explicit=' + cand.explicitExcel + ' frames=' + docs.length
                     );
                     return;
                 }
 
                 var formatMode = trySelectExcelFormatAndConfirm(docs);
                 if (formatMode) {
-                    finishStep('clicked_print_excel', 'mode=' + formatMode + ' frames=' + docs.length);
+                    finishStep($printSubpageOnly ? 'clicked_subpage_excel' : 'clicked_print_excel', 'mode=' + formatMode + ' frames=' + docs.length);
                     return;
                 }
             }
@@ -911,8 +1042,8 @@ object JwxtAutoSyncScripts {
             function startStage2Watcher(timeoutMs, timeoutOutcome) {
                 deadlineTimer = setTimeout(function() {
                     if (!finished && isActiveRun($runId)) {
-                        var sig = inspectScheduleSignals(collectSameOriginDocs(document));
-                        finishStep(timeoutOutcome, formatSignalsDiag(sig));
+                        var diagStr = collectSubpageDiag(collectSameOriginDocs(document));
+                        finishStep(timeoutOutcome, diagStr);
                     }
                 }, timeoutMs);
                 scanStage2();
@@ -925,24 +1056,32 @@ object JwxtAutoSyncScripts {
                 return;
             }
 
+            // Prefer searching inside verified schedule document/iframe(s) first so we NEVER click
+            // unrelated portal-level navigation links on an outer shell page.
+            var scheduleDocs = [];
+            for (var sd = 0; sd < initialDocs.length; sd++) {
+                if (isScheduleDoc(initialDocs[sd])) scheduleDocs.push(initialDocs[sd]);
+            }
+            var stage1Docs = scheduleDocs.length > 0 ? scheduleDocs : initialDocs.filter(function(doc) { return !isDashboardHomeDoc(doc); });
+
             // Stage 1A: If an unambiguous direct Excel export control is already visible, click it!
             var directBest = null;
-            for (var d1 = 0; d1 < initialDocs.length; d1++) {
-                var dc = findBestDirectExcelCandidate(initialDocs[d1]);
+            for (var d1 = 0; d1 < stage1Docs.length; d1++) {
+                var dc = findBestDirectExcelCandidate(stage1Docs[d1]);
                 if (dc && (!directBest || dc.score > directBest.score)) {
                     directBest = dc;
                 }
             }
             if (directBest) {
                 activateElement(directBest.el);
-                finishStep('clicked_direct_excel', 'tag=' + directBest.tag + ' score=' + directBest.score + ' frames=' + initialDocs.length);
+                finishStep('clicked_direct_excel', 'tag=' + directBest.tag + ' score=' + directBest.score + ' schedDocs=' + scheduleDocs.length + ' frames=' + initialDocs.length);
                 return;
             }
 
-            // Stage 1B: Locate and click the 「打印」 entry, then watch DOM/iframes for the Excel export entry!
+            // Stage 1B: Locate and click the 「打印」 entry inside the schedule doc, then watch ALL docs/iframes for the Excel export entry!
             var printBest = null;
-            for (var d2 = 0; d2 < initialDocs.length; d2++) {
-                var pc = findBestPrintCandidate(initialDocs[d2]);
+            for (var d2 = 0; d2 < stage1Docs.length; d2++) {
+                var pc = findBestPrintCandidate(stage1Docs[d2]);
                 if (pc && (!printBest || pc.score > printBest.score)) {
                     printBest = pc;
                 }
@@ -955,7 +1094,7 @@ object JwxtAutoSyncScripts {
 
             preClickNodes = snapshotVisibleNodes(initialDocs);
             activateElement(printBest.el);
-            reportStep('clicked_print', 'tag=' + printBest.tag + ' score=' + printBest.score + ' frames=' + initialDocs.length);
+            reportStep('clicked_print', 'tag=' + printBest.tag + ' score=' + printBest.score + ' schedDocs=' + scheduleDocs.length + ' frames=' + initialDocs.length);
 
             // If a desktop-style hover dropdown did not open on click alone, dispatch mouseenter/mouseover once
             hoverRetryTimer = setTimeout(function() {

@@ -208,3 +208,26 @@ gradle testDebugUnitTest --rerun-tasks --console=plain \
 - [ ] **⏳ 待真机验证**：验证真实教务个人课表页的课程网格、学期选择器及「打印」→ Excel 导出入口自动操作与下载接管；
 - [ ] **⏳ 待真机验证**：验证已登录会话复用免重登直连同步、同课表无冲突自动更新并自动关闭 WebView、以及跨学期/存在手动修改记录时自动弹出确认预览页的真实体验；
 - [ ] **⏳ 待真机验证**：若真实线上页面结构超出预设选择器，验证自动降级至手动辅助模式（停留在课表页保留一键手动点击导出）及脱敏诊断日志记录的可用性。
+
+---
+
+## 10. V1.1.3 真机日志定位修复与打印页面接续回归验收（已执行并通过）
+
+根据真机首次实测脱敏诊断日志（`https://tls.ccsut.cn/admin` → `getXlzc http=200 retZero=true` → `sem=false` 误判课表就绪 → 点击打印后 `target=_blank` 跳转 `https://tls.ccsut.cn/admin/indexMain/b3205e6900c846d1acfdc9f5bcb086ae` 后原 `MutationObserver` 失效并沉默至 22s 超时），逐项完成以下根因修复与回归验证（升级至 `versionCode=4 / versionName=1.1.3`，包名、签名与液态玻璃 UI 保持不变）：
+
+### 10.1 根因修复清单
+
+1. **教务首页（`/admin`）迷你课表防误判**：区分 `JWXT_HOME`（`/admin`）与 `JWXT_MODULE_SHELL`（`/admin/indexMain/...`），禁止将不含学期控件（`sem=false`）的 `/admin` 首页迷你课表识别为个人课表页，确保先点击「我的课表」进入真实个人课表模块；同时记录白名单关键词命中日志（`clicked_menu_nav|kw=我的课表`）。
+2. **`sem=false` 课表就绪检测收紧**：`stronglyReady` 必须同时满足无加载遮罩、`hasSemesterControl`（兼容原生 `<select>` 与 Layui/ElementUI/AntD 自定义学期控件）、课程网格数据与打印/导出按钮可见；仅在已确认的非首页课表文档经历静默等待后才允许 `settled-without-sem` 降级并明示日志。
+3. **打印入口范围约束**：`scorePrintElement` 屏蔽全局侧栏/导航菜单与无关打印模块（成绩单/学籍证明/准考证/考表等），优先在已确认课表文档/同源 `iframe` 内定位打印与导出入口。
+4. **`target=_blank` 跳转新页面接续注入 Stage 2 观察器**：在 `EXPORTING_EXCEL` 状态下，`JWXT_MODULE_SHELL` / `JWXT_SCHEDULE_PAGE` / `JWXT_APP` 的 `onPageFinished` 检测到页面跳转（`clickedPrintOnSchedulePage || url != exportOriginUrl`，消除点击回调与加载完成的竞态）后，立即重新注入 `printSubpageOnly=true` 的 `MutationObserver` 与递归同源 `iframe` `load` 监听器，支持直接 `导出Excel`、`id/class` 图标按钮、格式单选弹窗以及 FineReport 式「导出」下拉→「Excel」二级菜单，并在跳转 `loadUrl` 时保留 `tls.ccsut.cn` `Referer` 请求头；未命中时输出脱敏控件计数与特征标志。
+
+### 10.2 自动化与构建验证结果
+
+| 检查项 | 结果 | 实测详情 |
+| --- | --- | --- |
+| JVM 全量单元测试 | **PASS (27/27)** | 含 `JWXT_HOME` / `JWXT_MODULE_SHELL` 分类、双份真实 `.xlsx` 回归、学期变更/完整性保护、零坐标与脱敏契约校验 |
+| 模拟器真内核 Chromium WebView 自动化测试（`connectedDebugAndroidTest`） | **PASS (6/6)** | 原有 4 项全部通过 + 新增 2 项真实日志复现回归测试：① `/admin` 首页含迷你课表（`sem=false`）与无关「成绩单打印」链接时准确跳过首页并点击「我的课表」进入 `indexMain` 异步 `iframe`、等待 `#xnxq` 加载后完成打印导出；② `EXPORTING_EXCEL` 阶段点击 `target=_blank` 跳转 `indexMain/b3205e...` 后自动重注 Stage 2 观察器，捕获异步打印 `iframe` 内「导出」下拉→「Excel(原样导出)」并完成解析 |
+| Release 构建、LintVital 与隐私审计 | **PASS** | `app-release.apk` **1,832,421 B（1.75 MB）**，0 编译告警，0 Lint 错误，131 个条目，`PrivacyBadCount=0` |
+| 模拟器覆盖安装烟雾测试 | **PASS** | `adb install -r` 覆盖安装成功，冷启动无崩溃（`FatalLogcatLength=0`） |
+| 真实学校线上账号全自动导出闭环 | **⏳ 待真机实测** | 需用户在真实手机上覆盖安装 `v1.1.3` Release APK 验证线上打印页面实际导出效果 |

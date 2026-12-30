@@ -15,6 +15,7 @@ enum class JwxtPageCategory {
     GATEWAY,
     PORTAL_HOME,
     JWXT_HOME,
+    JWXT_MODULE_SHELL,
     JWXT_SCHEDULE_PAGE,
     JWXT_APP,
     OTHER
@@ -107,10 +108,11 @@ object JwxtSyncStateMachine {
                         path.contains("printkb") ||
                         path.contains("dykb") -> JwxtPageCategory.JWXT_SCHEDULE_PAGE
 
+                    path.startsWith("/admin/indexmain") -> JwxtPageCategory.JWXT_MODULE_SHELL
+
                     path == "/admin" ||
                         path == "/admin/" ||
                         path == "/admin/index" ||
-                        path.startsWith("/admin/indexmain") ||
                         path.startsWith("/admin/home") -> JwxtPageCategory.JWXT_HOME
 
                     else -> JwxtPageCategory.JWXT_APP

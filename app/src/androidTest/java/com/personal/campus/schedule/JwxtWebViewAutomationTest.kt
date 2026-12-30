@@ -3,9 +3,11 @@ package com.personal.campus.schedule
 import android.annotation.SuppressLint
 import android.os.Handler
 import android.os.Looper
+import android.os.Message
 import android.util.Base64
 import android.view.View
 import android.webkit.JavascriptInterface
+import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
@@ -15,6 +17,8 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.personal.campus.schedule.data.importer.JwxtAutoSyncScripts
 import com.personal.campus.schedule.data.importer.JwxtExcelDownloader
 import com.personal.campus.schedule.data.importer.JwxtOnlineImportConfig
+import com.personal.campus.schedule.data.importer.JwxtPageCategory
+import com.personal.campus.schedule.data.importer.JwxtSyncStateMachine
 import com.personal.campus.schedule.domain.model.ImportPreviewResult
 import com.personal.campus.schedule.util.WeekMaskUtils
 import org.junit.Assert.assertEquals
@@ -333,6 +337,186 @@ class JwxtWebViewAutomationTest {
         assertEquals("高等数学", result.preview!!.candidates[0].name)
     }
 
+    @Test
+    fun dashboardWithMiniTimetableAndUnrelatedPrintLinkNavigatesToMyScheduleFirst() {
+        val xlsxBase64 = Base64.encodeToString(buildSyntheticXlsx(), Base64.NO_WRAP)
+
+        // Mirrors real /admin dashboard observed in phone log: mini weekly table (sem=false) + unrelated print link + 我的课表
+        val dashboardHtml = """
+            <!DOCTYPE html>
+            <html><head><meta charset="utf-8"><title>教务首页</title></head>
+            <body>
+              <div class="sidebar">
+                <a target="_blank" href="https://tls.ccsut.cn/admin/indexMain/b3205e6900c846d1acfdc9f5bcb086ae">成绩单打印</a>
+                <a target="_blank" href="https://tls.ccsut.cn/admin/indexMain/d8184de78b624cffb8abb3cad774121d">我的课表</a>
+              </div>
+              <div id="miniWidget">
+                <table><tr><th>节次</th><th>星期一</th><th>星期二</th></tr>
+                <tr><td>1-2</td><td>高等数学【18周】</td><td>大学英语【18周】</td></tr></table>
+              </div>
+            </body></html>
+        """.trimIndent()
+
+        val moduleShellHtml = """
+            <!DOCTYPE html>
+            <html><head><meta charset="utf-8"><title>我的课表模块</title></head>
+            <body>
+              <div id="shellBody" style="width:100%;height:600px;"></div>
+              <script>
+                setTimeout(function() {
+                  var ifr = document.createElement('iframe');
+                  ifr.style.width = '100%';
+                  ifr.style.height = '560px';
+                  ifr.src = 'https://tls.ccsut.cn/admin/pkgl/xskb/queryKbForXsd';
+                  document.getElementById('shellBody').appendChild(ifr);
+                }, 150);
+              </script>
+            </body></html>
+        """.trimIndent()
+
+        val realScheduleIframeHtml = """
+            <!DOCTYPE html>
+            <html><head><meta charset="utf-8"><title>学生个人课表</title></head>
+            <body>
+              <div id="semWrap"></div>
+              <button id="btnPrint" type="button">打印</button>
+              <table><tr><th>节次</th><th>星期一</th><th>星期二</th></tr>
+              <tr><td>3-4</td><td>高等数学 张老师【1-16周】 7-北303</td><td></td></tr></table>
+              <script>
+                function b64ToBlob(b64) {
+                  var bin = atob(b64);
+                  var bytes = new Uint8Array(bin.length);
+                  for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+                  return new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+                }
+                // Delay semester select load by 350ms to verify readiness waits for sem=true!
+                setTimeout(function() {
+                  document.getElementById('semWrap').innerHTML =
+                    '<select id="xnxq"><option value="2026-2027-1">2026-2027学年第1学期</option></select>';
+                }, 350);
+                document.getElementById('btnPrint').addEventListener('click', function() {
+                  var menu = document.createElement('div');
+                  menu.className = 'dropdown-menu';
+                  menu.innerHTML = '<button type="button" id="btnExcel">导出Excel</button>';
+                  document.body.appendChild(menu);
+                  document.getElementById('btnExcel').addEventListener('click', function() {
+                    var url = URL.createObjectURL(b64ToBlob('$xlsxBase64'));
+                    var a = document.createElement('a');
+                    a.href = url;
+                    a.download = 'my_kb.xlsx';
+                    document.body.appendChild(a);
+                    a.click();
+                  });
+                });
+              </script>
+            </body></html>
+        """.trimIndent()
+
+        val result = runWebViewScenario(
+            startUrl = "https://tls.ccsut.cn/admin",
+            pages = mapOf(
+                "/admin" to dashboardHtml,
+                "/admin/indexMain/d8184de78b624cffb8abb3cad774121d" to moduleShellHtml,
+                "/admin/pkgl/xskb/queryKbForXsd" to realScheduleIframeHtml
+            ),
+            startAtLocate = true
+        )
+
+        assertTrue("Expected menu click for 我的课表, got: ${result.events}", result.events.any { it.startsWith("LOCATE:clicked_menu_nav|kw=我的课表") })
+        assertTrue("Must NOT falsely report already_in_frame on /admin dashboard, got: ${result.events}", result.events.none { it.startsWith("LOCATE:already_in_frame") })
+        assertTrue("Must wait for sem=true before reporting ready, got: ${result.events}", result.events.any { it.startsWith("READY:true|ready ") && it.contains("sem=true") })
+        assertNotNull("Expected parsed Excel preview, error=${result.error}, events=${result.events}", result.preview)
+        assertEquals("高等数学", result.preview!!.candidates[0].name)
+    }
+
+    @Test
+    fun targetBlankPrintRedirectToIndexMainReinjectsObserverIntoAsyncIframeAndDropdown() {
+        val xlsxBase64 = Base64.encodeToString(buildSyntheticXlsx(), Base64.NO_WRAP)
+
+        // Mirrors real-phone log: clicking Print triggers target=_blank -> /admin/indexMain/b3205e...
+        val scheduleHtml = """
+            <!DOCTYPE html>
+            <html><head><meta charset="utf-8"><title>个人课表</title></head>
+            <body>
+              <select id="xnxq"><option value="2026-2027-1">2026-2027学年第1学期</option></select>
+              <a target="_blank" id="btnPrint" href="https://tls.ccsut.cn/admin/indexMain/b3205e6900c846d1acfdc9f5bcb086ae">课表打印</a>
+              <table><tr><th>节次</th><th>星期一</th><th>星期二</th></tr>
+              <tr><td>3-4</td><td>高等数学 张老师【1-16周】 7-北303</td><td></td></tr></table>
+            </body></html>
+        """.trimIndent()
+
+        // New /admin/indexMain/<id> shell loads an async print iframe containing a FineReport-style [导出] dropdown -> [Excel(原样导出)]
+        val printIndexMainHtml = """
+            <!DOCTYPE html>
+            <html><head><meta charset="utf-8"><title>课表打印模块</title></head>
+            <body>
+              <div id="printShell" style="width:100%;height:600px;"></div>
+              <script>
+                setTimeout(function() {
+                  var ifr = document.createElement('iframe');
+                  ifr.style.width = '100%';
+                  ifr.style.height = '560px';
+                  ifr.src = 'https://tls.ccsut.cn/admin/report/kbPrintView';
+                  document.getElementById('printShell').appendChild(ifr);
+                }, 180);
+              </script>
+            </body></html>
+        """.trimIndent()
+
+        val printIframeHtml = """
+            <!DOCTYPE html>
+            <html><head><meta charset="utf-8"><title>打印视图</title></head>
+            <body>
+              <div id="frToolbar"></div>
+              <script>
+                function b64ToBlob(b64) {
+                  var bin = atob(b64);
+                  var bytes = new Uint8Array(bin.length);
+                  for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+                  return new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+                }
+                setTimeout(function() {
+                  document.getElementById('frToolbar').innerHTML = '<button type="button" id="frExport">导出</button>';
+                  document.getElementById('frExport').addEventListener('click', function() {
+                    setTimeout(function() {
+                      var dd = document.createElement('div');
+                      dd.className = 'dropdown-menu';
+                      dd.innerHTML =
+                        '<a href="javascript:void(0)" id="frPdf">PDF</a>' +
+                        '<a href="javascript:void(0)" id="frExcel">Excel(原样导出)</a>';
+                      document.body.appendChild(dd);
+                      document.getElementById('frExcel').addEventListener('click', function() {
+                        var url = URL.createObjectURL(b64ToBlob('$xlsxBase64'));
+                        var a = document.createElement('a');
+                        a.href = url;
+                        a.download = 'print_indexmain_export.xlsx';
+                        document.body.appendChild(a);
+                        a.click();
+                      });
+                    }, 120);
+                  });
+                }, 220);
+              </script>
+            </body></html>
+        """.trimIndent()
+
+        val result = runWebViewScenario(
+            startUrl = "https://tls.ccsut.cn/admin/pkgl/xskb/queryKbForXsd",
+            pages = mapOf(
+                "/admin/pkgl/xskb/queryKbForXsd" to scheduleHtml,
+                "/admin/indexMain/b3205e6900c846d1acfdc9f5bcb086ae" to printIndexMainHtml,
+                "/admin/report/kbPrintView" to printIframeHtml
+            ),
+            startAtLocate = false
+        )
+
+        assertTrue("Expected target=_blank redirect to indexMain, got: ${result.events}", result.events.any { it.contains("TARGET_BLANK:https://tls.ccsut.cn/admin/indexMain/b3205e6900c846d1acfdc9f5bcb086ae") })
+        assertTrue("Expected Stage2 reinjection clicking generic export menu, got: ${result.events}", result.events.any { it.startsWith("EXPORT:clicked_subpage_export_menu|") })
+        assertTrue("Expected Stage2 clicking explicit Excel option, got: ${result.events}", result.events.any { it.startsWith("EXPORT:clicked_subpage_excel|") })
+        assertNotNull("Expected parsed Excel preview after target=_blank print handoff: ${result.error}, events=${result.events}", result.preview)
+        assertEquals("高等数学", result.preview!!.candidates[0].name)
+    }
+
     private data class ScenarioResult(
         val events: List<String>,
         val preview: ImportPreviewResult?,
@@ -357,6 +541,8 @@ class JwxtWebViewAutomationTest {
             val wv = WebView(context).apply {
                 settings.javaScriptEnabled = true
                 settings.domStorageEnabled = true
+                settings.javaScriptCanOpenWindowsAutomatically = true
+                settings.setSupportMultipleWindows(true)
                 // Give non-zero layout dimensions so getBoundingClientRect() / isElementVisible() works accurately
                 measure(
                     View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
@@ -368,6 +554,34 @@ class JwxtWebViewAutomationTest {
 
             var runId = 0
             var stage = if (startAtLocate) "LOCATE" else "WAIT_READY"
+            var exportOriginUrl: String? = null
+            var subpageAttempted = false
+
+            wv.webChromeClient = object : WebChromeClient() {
+                override fun onCreateWindow(
+                    view: WebView?,
+                    isDialog: Boolean,
+                    isUserGesture: Boolean,
+                    resultMsg: Message?
+                ): Boolean {
+                    val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
+                    val temp = WebView(context)
+                    temp.webViewClient = object : WebViewClient() {
+                        override fun shouldOverrideUrlLoading(v: WebView?, req: WebResourceRequest?): Boolean {
+                            val target = req?.url?.toString()
+                            if (!target.isNullOrBlank()) {
+                                events.add("TARGET_BLANK:$target")
+                                wv.loadUrl(target)
+                            }
+                            temp.destroy()
+                            return true
+                        }
+                    }
+                    transport.webView = temp
+                    resultMsg.sendToTarget()
+                    return true
+                }
+            }
 
             val bridge = object {
                 @JavascriptInterface
@@ -388,6 +602,8 @@ class JwxtWebViewAutomationTest {
                         events.add("READY:$ready|$diag")
                         if (id == runId && ready) {
                             stage = "EXPORT"
+                            exportOriginUrl = wv.url
+                            subpageAttempted = false
                             runId++
                             wv.evaluateJavascript(JwxtAutoSyncScripts.buildPrintAndExportScript(runId, printSubpageOnly = false), null)
                         } else if (id == runId) {
@@ -476,13 +692,20 @@ class JwxtWebViewAutomationTest {
                     super.onPageFinished(view, url)
                     if (view == null || url == null) return
                     events.add("FINISHED:$url")
-                    if (stage == "EXPORT" && url.contains("printKb")) {
+                    val cat = JwxtSyncStateMachine.classifyUrl(url)
+                    if (stage == "EXPORT" && !subpageAttempted &&
+                        (JwxtSyncStateMachine.isPrintSubpageUrl(url) || !url.equals(exportOriginUrl, ignoreCase = true))
+                    ) {
+                        subpageAttempted = true
                         runId++
                         view.evaluateJavascript(JwxtAutoSyncScripts.buildPrintAndExportScript(runId, printSubpageOnly = true), null)
-                    } else if (stage == "LOCATE" && url.contains("/admin")) {
+                    } else if (stage == "LOCATE" && cat == JwxtPageCategory.JWXT_HOME) {
                         runId++
                         view.evaluateJavascript(JwxtAutoSyncScripts.buildLocateMyScheduleScript(runId), null)
-                    } else if (stage == "WAIT_READY" && url.contains("queryKbForXsd")) {
+                    } else if ((stage == "LOCATE" || stage == "WAIT_READY") &&
+                        (cat == JwxtPageCategory.JWXT_MODULE_SHELL || cat == JwxtPageCategory.JWXT_SCHEDULE_PAGE)
+                    ) {
+                        stage = "WAIT_READY"
                         runId++
                         view.evaluateJavascript(JwxtAutoSyncScripts.buildWaitScheduleReadyScript(runId), null)
                     }
