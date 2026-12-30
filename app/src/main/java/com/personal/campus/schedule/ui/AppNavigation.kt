@@ -1,41 +1,25 @@
 package com.personal.campus.schedule.ui
 
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.CalendarViewWeek
+import androidx.compose.material.icons.outlined.GridView
+import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.Today
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
+import androidx.compose.material.icons.rounded.WatchLater
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -45,21 +29,15 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.personal.campus.schedule.ui.components.GlassSurfaceStyle
+import com.personal.campus.schedule.ui.components.InteractiveLiquidGlassNavBar
 import com.personal.campus.schedule.ui.components.LiquidGlassBackdrop
-import com.personal.campus.schedule.ui.components.LiquidGlassSurface
+import com.personal.campus.schedule.ui.components.LiquidNavItem
 import com.personal.campus.schedule.ui.components.captureGlassBackdrop
 import com.personal.campus.schedule.ui.importer.ImportScreen
 import com.personal.campus.schedule.ui.importer.ImportViewModel
@@ -74,14 +52,18 @@ import com.personal.campus.schedule.ui.today.TodayScreen
 import com.personal.campus.schedule.ui.today.TodayViewModel
 import com.personal.campus.schedule.widget.WidgetUpdateHelper
 
-enum class MainTab(val label: String, val icon: ImageVector) {
-    WEEK("周课表", Icons.Rounded.CalendarViewWeek),
-    TODAY("今日", Icons.Rounded.Today),
-    SETTINGS("设置", Icons.Rounded.Settings)
+enum class MainTab(
+    val label: String,
+    val selectedIcon: ImageVector,
+    val unselectedIcon: ImageVector
+) {
+    WEEK("周课表", Icons.Rounded.GridView, Icons.Outlined.GridView),
+    TODAY("今日", Icons.Rounded.WatchLater, Icons.Outlined.Schedule),
+    SETTINGS("设置", Icons.Rounded.Settings, Icons.Outlined.Settings)
 }
 
 /** Bottom clearance reserved inside scrollable main tabs so content clears the floating nav pill. */
-val FLOATING_NAV_CLEARANCE = 88.dp
+val FLOATING_NAV_CLEARANCE = 90.dp
 
 @Composable
 fun CampusScheduleApp(
@@ -161,10 +143,20 @@ fun CampusScheduleApp(
     }
 
     val glassConfig = LocalLiquidGlassConfig.current
+    val glassColors = LocalLiquidGlassColors.current
     val backdropLayer = rememberGraphicsLayer()
+    val navItems = remember {
+        MainTab.entries.map {
+            LiquidNavItem(
+                label = it.label,
+                selectedIcon = it.selectedIcon,
+                unselectedIcon = it.unselectedIcon
+            )
+        }
+    }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        // Recorded backdrop + active screen layer (live-blurred underneath the floating capsule nav on API 31+)
+        // Full-bleed recorded content layer -> course colors beneath the bar shine directly into live BlurEffect
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -178,9 +170,9 @@ fun CampusScheduleApp(
             AnimatedContent(
                 targetState = currentTab,
                 transitionSpec = {
-                    (fadeIn(animationSpec = tween(220)) +
-                        scaleIn(initialScale = 0.985f, animationSpec = tween(220)))
-                        .togetherWith(fadeOut(animationSpec = tween(150)))
+                    (fadeIn(animationSpec = tween(200)) +
+                        scaleIn(initialScale = 0.988f, animationSpec = tween(200)))
+                        .togetherWith(fadeOut(animationSpec = tween(140)))
                 },
                 label = "main_tab_transition"
             ) { tab ->
@@ -215,146 +207,35 @@ fun CampusScheduleApp(
             }
         }
 
-        // Subtle bottom atmospheric scrim so scrolled content clears system nav icons gracefully
-        val glassColors = LocalLiquidGlassColors.current
+        // Delicate bottom edge fade limited strictly to the system nav bar inset zone,
+        // leaving the floating glass capsule completely unobstructed for real blurred color bleed-through.
         Box(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .height(92.dp)
+                .height(54.dp)
                 .background(
                     Brush.verticalGradient(
                         colors = listOf(
                             Color.Transparent,
-                            glassColors.canvasBottom.copy(alpha = 0.72f),
-                            glassColors.canvasBottom.copy(alpha = 0.94f)
+                            glassColors.canvasBottom.copy(alpha = 0.84f)
                         )
                     )
                 )
         )
 
-        // Floating Liquid Glass Capsule Bottom Navigation
-        FloatingLiquidGlassNavBar(
-            currentTab = currentTab,
-            onSelectTab = { currentTab = it },
+        // Interactive Elastic Liquid Glass Capsule Bottom Navigation
+        InteractiveLiquidGlassNavBar(
+            items = navItems,
+            selectedIndex = currentTab.ordinal,
+            onSelectIndex = { idx ->
+                currentTab = MainTab.entries.getOrElse(idx) { MainTab.WEEK }
+            },
             backdropLayer = backdropLayer,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
-                .padding(horizontal = 28.dp, vertical = 10.dp)
+                .padding(horizontal = 24.dp, vertical = 10.dp)
         )
-    }
-}
-
-@Composable
-private fun FloatingLiquidGlassNavBar(
-    currentTab: MainTab,
-    onSelectTab: (MainTab) -> Unit,
-    backdropLayer: GraphicsLayer,
-    modifier: Modifier = Modifier
-) {
-    val colors = LocalLiquidGlassColors.current
-    val config = LocalLiquidGlassConfig.current
-
-    LiquidGlassSurface(
-        modifier = modifier
-            .fillMaxWidth()
-            .widthIn(max = 310.dp)
-            .height(62.dp),
-        shape = CircleShape,
-        style = GlassSurfaceStyle.NAV_CAPSULE,
-        elevation = 16.dp,
-        borderWidth = 1.dp,
-        backdropLayer = backdropLayer,
-        blurRadius = config.navBlurRadius
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 6.dp, vertical = 5.dp)
-                .selectableGroup(),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            MainTab.entries.forEach { tab ->
-                val selected = currentTab == tab
-                val contentColor by animateColorAsState(
-                    targetValue = if (selected) colors.accent else colors.textSecondary,
-                    animationSpec = tween(200),
-                    label = "nav_item_color"
-                )
-                val iconScale by animateFloatAsState(
-                    targetValue = if (selected) 1.08f else 0.96f,
-                    animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                    label = "nav_icon_scale"
-                )
-                val interactionSource = remember { MutableInteractionSource() }
-
-                val activePillBrush = remember(colors) {
-                    Brush.linearGradient(
-                        listOf(colors.navActivePillTop, colors.navActivePillBottom)
-                    )
-                }
-
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .clip(CircleShape)
-                        .then(
-                            if (selected) {
-                                Modifier
-                                    .background(activePillBrush)
-                                    .border(
-                                        width = 0.85.dp,
-                                        brush = Brush.linearGradient(
-                                            listOf(
-                                                colors.borderTopLeft,
-                                                colors.accent.copy(alpha = if (colors.isDark) 0.4f else 0.28f)
-                                            )
-                                        ),
-                                        shape = CircleShape
-                                    )
-                            } else {
-                                Modifier
-                            }
-                        )
-                        .selectable(
-                            selected = selected,
-                            interactionSource = interactionSource,
-                            indication = null,
-                            role = Role.Tab,
-                            onClick = { onSelectTab(tab) }
-                        ),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center
-                    ) {
-                        Icon(
-                            imageVector = tab.icon,
-                            contentDescription = tab.label,
-                            tint = contentColor,
-                            modifier = Modifier
-                                .size(21.dp)
-                                .graphicsLayer {
-                                    scaleX = iconScale
-                                    scaleY = iconScale
-                                }
-                        )
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            text = tab.label,
-                            fontSize = 10.5.sp,
-                            lineHeight = 12.sp,
-                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                            color = contentColor,
-                            maxLines = 1
-                        )
-                    }
-                }
-            }
-        }
     }
 }

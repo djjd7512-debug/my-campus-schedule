@@ -1,18 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Smoked Midnight Aurora Liquid Glass Widget Palette -->
-    <color name="widget_bg_top">#D919263A</color>
-    <color name="widget_bg_bottom">#CC0E1624</color>
+    <!-- Neutral Smoked-Charcoal Translucent Liquid Glass Widget Palette -->
+    <color name="widget_bg_top">#CC26262A</color>
+    <color name="widget_bg_bottom">#BF141417</color>
     <color name="widget_border">#3DFFFFFF</color>
     <color name="widget_sheen">#1EFFFFFF</color>
-    <color name="widget_card_top">#B822334D</color>
-    <color name="widget_card_bottom">#99152033</color>
-    <color name="widget_card_border">#2BFFFFFF</color>
-    <color name="widget_text_primary">#ECF3FC</color>
-    <color name="widget_text_secondary">#99AAC4</color>
-    <color name="widget_accent">#63BDFF</color>
-    <color name="widget_accent_bar">#5ED4DC</color>
-    <color name="widget_badge_bg">#3363BDFF</color>
-    <color name="widget_badge_border">#5563BDFF</color>
-    <color name="widget_badge_text">#BCE2FF</color>
+    <color name="widget_card_top">#AD2E2E33</color>
+    <color name="widget_card_bottom">#941C1C20</color>
+    <color name="widget_card_border">#28FFFFFF</color>
+    <color name="widget_text_primary">#F5F5F7</color>
+    <color name="widget_text_secondary">#9898A0</color>
+    <color name="widget_accent">#F4F4F6</color>
+    <color name="widget_accent_bar">#74A9D8</color>
+    <color name="widget_badge_bg">#24FFFFFF</color>
+    <color name="widget_badge_border">#38FFFFFF</color>
+    <color name="widget_badge_text">#F5F5F7</color>
 </resources>

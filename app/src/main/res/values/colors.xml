@@ -1,19 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="ic_launcher_bg">#0E74C8</color>
-    <!-- Frosted Daylight Liquid Glass Widget Palette -->
-    <color name="widget_bg_top">#E8FFFFFF</color>
-    <color name="widget_bg_bottom">#CCEBF4FF</color>
-    <color name="widget_border">#D9FFFFFF</color>
-    <color name="widget_sheen">#55FFFFFF</color>
+    <color name="ic_launcher_bg">#18181B</color>
+    <!-- Neutral Milky-White Translucent Liquid Glass Widget Palette -->
+    <color name="widget_bg_top">#DEFFFFFF</color>
+    <color name="widget_bg_bottom">#C4F4F4F7</color>
+    <color name="widget_border">#E6FFFFFF</color>
+    <color name="widget_sheen">#66FFFFFF</color>
     <color name="widget_card_top">#CCFFFFFF</color>
-    <color name="widget_card_bottom">#9CE7F2FF</color>
-    <color name="widget_card_border">#B8FFFFFF</color>
-    <color name="widget_text_primary">#111C2D</color>
-    <color name="widget_text_secondary">#56677F</color>
-    <color name="widget_accent">#0E74C8</color>
-    <color name="widget_accent_bar">#15848F</color>
-    <color name="widget_badge_bg">#220E74C8</color>
-    <color name="widget_badge_border">#450E74C8</color>
-    <color name="widget_badge_text">#0E74C8</color>
+    <color name="widget_card_bottom">#A8F0F0F4</color>
+    <color name="widget_card_border">#C4FFFFFF</color>
+    <color name="widget_text_primary">#121215</color>
+    <color name="widget_text_secondary">#63636B</color>
+    <color name="widget_accent">#18181B</color>
+    <color name="widget_accent_bar">#4A8CC7</color>
+    <color name="widget_badge_bg">#1818181B</color>
+    <color name="widget_badge_border">#2B18181B</color>
+    <color name="widget_badge_text">#18181B</color>
 </resources>

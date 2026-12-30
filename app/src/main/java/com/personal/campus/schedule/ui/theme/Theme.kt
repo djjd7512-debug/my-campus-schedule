@@ -29,14 +29,14 @@ val LocalIsDarkTheme = staticCompositionLocalOf { false }
 @Immutable
 data class LiquidGlassColors(
     val isDark: Boolean,
-    // Atmospheric background base & luminous light orbs
+    // Neutral atmospheric backdrop (pure black/charcoal in Dark; crisp pearl in Light)
     val canvasTop: Color,
     val canvasMid: Color,
     val canvasBottom: Color,
     val orbPrimary: Color,
     val orbSecondary: Color,
     val orbTertiary: Color,
-    // Glass surface layers (top-left -> bottom-right vertical/diagonal frost gradients)
+    // Translucent glass surface layers (neutral smoked gray in Dark; milky white in Light)
     val elevatedFillTop: Color,
     val elevatedFillBottom: Color,
     val cardFillTop: Color,
@@ -47,21 +47,24 @@ data class LiquidGlassColors(
     val sheetFillBottom: Color,
     val navPillFillTop: Color,
     val navPillFillBottom: Color,
-    val navActivePillTop: Color,
-    val navActivePillBottom: Color,
-    // Specular rim borders & optical refraction sheen
+    val navLensFillTop: Color,
+    val navLensFillBottom: Color,
+    // Specular edge highlights, bottom bounce reflection & soft shadows
     val borderTopLeft: Color,
     val borderMiddle: Color,
     val borderBottomRight: Color,
     val topSheen: Color,
+    val bottomReflection: Color,
     val refractionGlow: Color,
     val shadowColor: Color,
-    // Semantic & typography accents
+    // High-contrast monochrome accents & restrained semantic cues
     val accent: Color,
     val accentSoft: Color,
     val accentSecondary: Color,
     val accentFillStart: Color,
     val accentFillEnd: Color,
+    val onAccentFill: Color,
+    val liveStatus: Color,
     val textPrimary: Color,
     val textSecondary: Color,
     val textTertiary: Color,
@@ -85,86 +88,97 @@ data class LiquidGlassConfig(
 
 private val LightGlassColors = LiquidGlassColors(
     isDark = false,
-    canvasTop = Color(0xFFF3F7FD),
-    canvasMid = Color(0xFFEDF3FA),
-    canvasBottom = Color(0xFFF4F7FC),
-    orbPrimary = Color(0x6692CBFF),
-    orbSecondary = Color(0x5289E3DF),
-    orbTertiary = Color(0x47C5B9FF),
-    elevatedFillTop = Color(0xD9FFFFFF),
-    elevatedFillBottom = Color(0xB8F1F7FF),
-    cardFillTop = Color(0xC9FFFFFF),
-    cardFillBottom = Color(0xA6F4F9FF),
-    chipFillTop = Color(0xC4FFFFFF),
-    chipFillBottom = Color(0x9CEBF4FF),
-    sheetFillTop = Color(0xF7F9FCFF),
-    sheetFillBottom = Color(0xF0EEF5FD),
-    navPillFillTop = Color(0xD6FFFFFF),
-    navPillFillBottom = Color(0xB5EEF5FF),
-    navActivePillTop = Color(0x301484E6),
-    navActivePillBottom = Color(0x1A1CA3B5),
-    borderTopLeft = Color(0xF5FFFFFF),
-    borderMiddle = Color(0x88FFFFFF),
-    borderBottomRight = Color(0x5293B4D9),
-    topSheen = Color(0x80FFFFFF),
-    refractionGlow = Color(0x286AC2FF),
-    shadowColor = Color(0x1C17395C),
+    canvasTop = Color(0xFFF6F6F8),
+    canvasMid = Color(0xFFF2F2F5),
+    canvasBottom = Color(0xFFF5F5F8),
+    // Whisper-soft neutral daylight orbs so milky glass retains depth without blue tinting
+    orbPrimary = Color(0x30FFFFFF),
+    orbSecondary = Color(0x22DCDCE6),
+    orbTertiary = Color(0x1EE6E4EE),
+    elevatedFillTop = Color(0xE0FFFFFF),
+    elevatedFillBottom = Color(0xC7F6F6F9),
+    cardFillTop = Color(0xD4FFFFFF),
+    cardFillBottom = Color(0xB8F8F8FA),
+    chipFillTop = Color(0xCCFFFFFF),
+    chipFillBottom = Color(0xADF2F2F6),
+    sheetFillTop = Color(0xF7FAFAFC),
+    sheetFillBottom = Color(0xF2F2F2F6),
+    // Fallback frosted milky-white nav glass when hardware blur is disabled (keeps text behind legible)
+    navPillFillTop = Color(0xF0FFFFFF),
+    navPillFillBottom = Color(0xE3F3F3F7),
+    navLensFillTop = Color(0x66FFFFFF),
+    navLensFillBottom = Color(0x1F000000),
+    borderTopLeft = Color(0xFAFFFFFF),
+    borderMiddle = Color(0x99FFFFFF),
+    borderBottomRight = Color(0x33000000),
+    topSheen = Color(0x88FFFFFF),
+    bottomReflection = Color(0x4AFFFFFF),
+    refractionGlow = Color(0x20FFFFFF),
+    shadowColor = Color(0x1A000000),
     accent = BrandPrimaryLight,
-    accentSoft = Color(0x220E74C8),
+    accentSoft = Color(0x1418181B),
     accentSecondary = BrandSecondaryLight,
-    accentFillStart = Color(0xFF0E74C8),
-    accentFillEnd = Color(0xFF15848F),
+    accentFillStart = Color(0xFF1F1F23),
+    accentFillEnd = Color(0xFF111114),
+    onAccentFill = Color(0xFFFFFFFF),
+    liveStatus = LiveGreenLight,
     textPrimary = TextPrimaryLight,
     textSecondary = TextSecondaryLight,
     textTertiary = TextTertiaryLight,
-    gridLine = Color(0x13173252),
-    gridBreakLine = Color(0x24173252),
-    todayColumnTint = Color(0x100E74C8),
-    divider = Color(0x17173252),
+    gridLine = Color(0x11000000),
+    gridBreakLine = Color(0x22000000),
+    todayColumnTint = Color(0x09000000),
+    divider = Color(0x14000000),
     error = ErrorLight,
-    errorSoft = Color(0x1FD14343)
+    errorSoft = Color(0x1CD14343)
 )
 
 private val DarkGlassColors = LiquidGlassColors(
     isDark = true,
-    canvasTop = Color(0xFF09101C),
-    canvasMid = Color(0xFF0C1524),
-    canvasBottom = Color(0xFF0A111D),
-    orbPrimary = Color(0x591B62AD),
-    orbSecondary = Color(0x47126E78),
-    orbTertiary = Color(0x4243388F),
-    elevatedFillTop = Color(0xCF1E2C42),
-    elevatedFillBottom = Color(0xB3131D2E),
-    cardFillTop = Color(0xB81B273B),
-    cardFillBottom = Color(0x99121B2B),
-    chipFillTop = Color(0xAD24344D),
-    chipFillBottom = Color(0x8C172336),
-    sheetFillTop = Color(0xF5151F2E),
-    sheetFillBottom = Color(0xF00F1725),
-    navPillFillTop = Color(0xCC1E2D44),
-    navPillFillBottom = Color(0xB0121C2D),
-    navActivePillTop = Color(0x3D63BDFF),
-    navActivePillBottom = Color(0x245ED4DC),
-    borderTopLeft = Color(0x48FFFFFF),
-    borderMiddle = Color(0x22B8DDFF),
-    borderBottomRight = Color(0x12FFFFFF),
-    topSheen = Color(0x1FFFFFFF),
-    refractionGlow = Color(0x245BC0FF),
-    shadowColor = Color(0x66000000),
+    // Pure black & neutral charcoal canvas (inspired by the smoked-glass dark aesthetic)
+    canvasTop = Color(0xFF000000),
+    canvasMid = Color(0xFF060608),
+    canvasBottom = Color(0xFF000000),
+    // Extremely subtle neutral charcoal ambient sheen (zero forced blue/cyan tint)
+    orbPrimary = Color(0x22383840),
+    orbSecondary = Color(0x1A2E2E35),
+    orbTertiary = Color(0x1A34343B),
+    elevatedFillTop = Color(0xD128282C),
+    elevatedFillBottom = Color(0xBD1B1B1E),
+    cardFillTop = Color(0xBF1E1E21),
+    cardFillBottom = Color(0xA6151518),
+    chipFillTop = Color(0xBA2A2A2F),
+    chipFillBottom = Color(0x9E1E1E22),
+    sheetFillTop = Color(0xF519191C),
+    sheetFillBottom = Color(0xF2121215),
+    // Fallback smoked-charcoal nav glass when hardware blur is disabled (keeps text behind legible)
+    navPillFillTop = Color(0xE8242428),
+    navPillFillBottom = Color(0xDE161619),
+    navLensFillTop = Color(0x3DFFFFFF),
+    navLensFillBottom = Color(0x14FFFFFF),
+    borderTopLeft = Color(0x47FFFFFF),
+    borderMiddle = Color(0x1FFFFFFF),
+    borderBottomRight = Color(0x26FFFFFF),
+    topSheen = Color(0x22FFFFFF),
+    bottomReflection = Color(0x1AFFFFFF),
+    refractionGlow = Color(0x18FFFFFF),
+    shadowColor = Color(0x88000000),
     accent = BrandPrimaryDark,
-    accentSoft = Color(0x2963BDFF),
+    accentSoft = Color(0x20FFFFFF),
     accentSecondary = BrandSecondaryDark,
-    accentFillStart = Color(0xFF1A78D4),
-    accentFillEnd = Color(0xFF15909E),
+    accentFillStart = Color(0xFFF5F5F7),
+    accentFillEnd = Color(0xFFE2E2E7),
+    onAccentFill = Color(0xFF101012),
+    liveStatus = LiveGreenDark,
     textPrimary = TextPrimaryDark,
     textSecondary = TextSecondaryDark,
     textTertiary = TextTertiaryDark,
-    gridLine = Color(0x14D8E8FF),
-    gridBreakLine = Color(0x29D8E8FF),
-    todayColumnTint = Color(0x1463BDFF),
-    divider = Color(0x1AD8E8FF),
+    gridLine = Color(0x14FFFFFF),
+    gridBreakLine = Color(0x26FFFFFF),
+    todayColumnTint = Color(0x0BFFFFFF),
+    divider = Color(0x18FFFFFF),
     error = ErrorDark,
-    errorSoft = Color(0x2BFF7B7B)
+    errorSoft = Color(0x29FF7575)
 )
 
 val LocalLiquidGlassColors = staticCompositionLocalOf { LightGlassColors }
@@ -175,7 +189,7 @@ val LocalLiquidGlassConfig = staticCompositionLocalOf {
         supportsHardwareBlur = false,
         liveBlurEnabled = false,
         backdropBlurRadius = 24.dp,
-        navBlurRadius = 20.dp,
+        navBlurRadius = 22.dp,
         statusDescription = "柔和玻璃材质"
     )
 }
@@ -296,8 +310,8 @@ private fun resolveGlassConfig(context: Context, mode: GlassEffectMode): LiquidG
 
     val desc = when {
         !supportsBlur -> "Android ${Build.VERSION.RELEASE} 自动降级为多层光学玻璃（无需硬件模糊）"
-        mode == GlassEffectMode.REDUCED -> "已切换省电模式：关闭实时背景模糊，保留多层高光玻璃质感"
-        liveBlur -> "已启用硬件实时背景模糊与多层边缘高光折射"
+        mode == GlassEffectMode.REDUCED -> "轻盈省电模式：关闭实时背景模糊，保留弹性手势与高光玻璃质感"
+        liveBlur -> "已启用硬件实时背景模糊、边缘高光与流体弹性交互"
         isPowerSave -> "检测到省电模式：自动降级为轻盈玻璃材质"
         isLowRam -> "检测到低内存设备：自动降级为轻盈玻璃材质"
         else -> "轻盈玻璃材质"
@@ -308,7 +322,7 @@ private fun resolveGlassConfig(context: Context, mode: GlassEffectMode): LiquidG
         supportsHardwareBlur = supportsBlur,
         liveBlurEnabled = liveBlur,
         backdropBlurRadius = if (liveBlur) 26.dp else 0.dp,
-        navBlurRadius = if (liveBlur) 18.dp else 0.dp,
+        navBlurRadius = if (liveBlur) 22.dp else 0.dp,
         statusDescription = desc
     )
 }

@@ -265,7 +265,7 @@ private fun HeroGlassCourseCard(
             ) {
                 LiquidGlassBadge(
                     text = label,
-                    tint = if (course.status == CourseTimeStatus.ONGOING) glassColors.accentSecondary else glassColors.accent,
+                    tint = if (course.status == CourseTimeStatus.ONGOING) glassColors.liveStatus else null,
                     filled = true
                 )
                 Row(
@@ -275,7 +275,7 @@ private fun HeroGlassCourseCard(
                     Icon(
                         imageVector = Icons.Rounded.Schedule,
                         contentDescription = null,
-                        tint = glassColors.accent,
+                        tint = glassColors.textSecondary,
                         modifier = Modifier.size(14.dp)
                     )
                     Text(
@@ -321,7 +321,7 @@ private fun HeroGlassCourseCard(
                         Icon(
                             Icons.Rounded.LocationOn,
                             contentDescription = null,
-                            tint = glassColors.accent,
+                            tint = swatch.accent,
                             modifier = Modifier.size(15.dp)
                         )
                         Spacer(modifier = Modifier.width(2.dp))
@@ -376,8 +376,8 @@ private fun TodayGlassCourseCard(
         else -> "未开始"
     }
     val statusTint = when {
-        isOngoing -> glassColors.accentSecondary
-        isNext -> glassColors.accent
+        isOngoing -> glassColors.liveStatus
+        isNext -> swatch.accent
         isFinished -> glassColors.textTertiary
         else -> swatch.accent
     }

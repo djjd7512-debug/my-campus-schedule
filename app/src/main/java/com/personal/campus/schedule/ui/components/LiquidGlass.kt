@@ -35,7 +35,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
@@ -75,13 +74,12 @@ enum class GlassSurfaceStyle {
 }
 
 /**
- * Ambient luminous mesh canvas placed behind all screens so translucent glass controls
- * exhibit genuine depth and soft color refraction without running continuous animations.
+ * Clean neutral atmospheric backdrop: pure black/charcoal in Dark Mode, crisp pearl in Light Mode,
+ * so the user's course colors shine naturally through translucent glass chrome without color cast.
  */
 @Composable
 fun LiquidGlassBackdrop(modifier: Modifier = Modifier) {
     val colors = LocalLiquidGlassColors.current
-    val config = LocalLiquidGlassConfig.current
 
     Box(
         modifier = modifier
@@ -92,46 +90,35 @@ fun LiquidGlassBackdrop(modifier: Modifier = Modifier) {
                 )
             )
     ) {
-        val orbModifier = if (config.liveBlurEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            Modifier
-                .fillMaxSize()
-                .blur(42.dp)
-        } else {
-            Modifier.fillMaxSize()
-        }
-
-        Canvas(modifier = orbModifier) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
             val w = size.width
             val h = size.height
-            // Top-left glacial azure ambient light pool
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = listOf(colors.orbPrimary, Color.Transparent),
-                    center = Offset(w * 0.14f, h * 0.08f),
+                    center = Offset(w * 0.20f, h * 0.08f),
                     radius = w * 0.72f
                 ),
-                center = Offset(w * 0.14f, h * 0.08f),
+                center = Offset(w * 0.20f, h * 0.08f),
                 radius = w * 0.72f
             )
-            // Mid-right aurora teal ambient pool
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = listOf(colors.orbSecondary, Color.Transparent),
-                    center = Offset(w * 0.90f, h * 0.38f),
-                    radius = w * 0.66f
+                    center = Offset(w * 0.85f, h * 0.45f),
+                    radius = w * 0.64f
                 ),
-                center = Offset(w * 0.90f, h * 0.38f),
-                radius = w * 0.66f
+                center = Offset(w * 0.85f, h * 0.45f),
+                radius = w * 0.64f
             )
-            // Bottom-left soft iris/lavender refraction pool (illuminates floating nav bar)
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = listOf(colors.orbTertiary, Color.Transparent),
-                    center = Offset(w * 0.28f, h * 0.90f),
-                    radius = w * 0.75f
+                    center = Offset(w * 0.35f, h * 0.92f),
+                    radius = w * 0.70f
                 ),
-                center = Offset(w * 0.28f, h * 0.90f),
-                radius = w * 0.75f
+                center = Offset(w * 0.35f, h * 0.92f),
+                radius = w * 0.70f
             )
         }
     }
@@ -139,7 +126,7 @@ fun LiquidGlassBackdrop(modifier: Modifier = Modifier) {
 
 /**
  * Records a content layer into [backdropLayer] when real-time hardware blur is enabled,
- * allowing sibling floating glass surfaces (navigation bar, top capsules) to blur live content underneath.
+ * allowing sibling floating glass surfaces to render genuine live backdrop blur underneath.
  */
 fun Modifier.captureGlassBackdrop(
     backdropLayer: GraphicsLayer?,
@@ -157,12 +144,12 @@ fun Modifier.captureGlassBackdrop(
 }
 
 /**
- * Core Liquid Glass container combining:
+ * Neutral Liquid Glass surface combining:
  * 1. Optional live hardware-blurred backdrop slice (Android 12+ when [backdropLayer] is provided)
- * 2. Multi-stop translucent frosted fill
- * 3. Subtle optical refraction & top specular sheen
- * 4. Directional luminous rim border (top-left bright specular -> bottom-right cool edge)
- * 5. Soft tinted ambient elevation shadow
+ * 2. Translucent neutral smoked-gray (Dark) or milky-white (Light) frosted fill
+ * 3. Top specular sheen + subtle bottom bounce reflection
+ * 4. Fine luminous perimeter rim highlight
+ * 5. Soft natural elevation shadow
  */
 @Composable
 fun LiquidGlassSurface(
@@ -170,9 +157,9 @@ fun LiquidGlassSurface(
     shape: Shape = RoundedCornerShape(22.dp),
     style: GlassSurfaceStyle = GlassSurfaceStyle.CARD,
     elevation: Dp = 8.dp,
-    borderWidth: Dp = 0.9.dp,
+    borderWidth: Dp = 0.85.dp,
     backdropLayer: GraphicsLayer? = null,
-    blurRadius: Dp = 18.dp,
+    blurRadius: Dp = 20.dp,
     customTint: Color? = null,
     onClick: (() -> Unit)? = null,
     contentPadding: PaddingValues = PaddingValues(0.dp),
@@ -190,53 +177,49 @@ fun LiquidGlassSurface(
     val (fillTop, fillBottom) = when {
         customTint != null -> {
             if (colors.isDark) {
-                customTint.copy(alpha = 0.42f) to customTint.copy(alpha = 0.28f)
+                customTint.copy(alpha = 0.44f) to customTint.copy(alpha = 0.30f)
             } else {
-                customTint.copy(alpha = 0.82f) to customTint.copy(alpha = 0.66f)
+                customTint.copy(alpha = 0.84f) to customTint.copy(alpha = 0.70f)
             }
         }
         style == GlassSurfaceStyle.ELEVATED -> colors.elevatedFillTop to colors.elevatedFillBottom
         style == GlassSurfaceStyle.CHIP -> colors.chipFillTop to colors.chipFillBottom
         style == GlassSurfaceStyle.NAV_CAPSULE -> {
-            // Slightly more translucent when live backdrop blur is active so blurred colors shine through
             if (useLiveBlur) {
-                colors.navPillFillTop.copy(alpha = if (colors.isDark) 0.62f else 0.72f) to
-                    colors.navPillFillBottom.copy(alpha = if (colors.isDark) 0.48f else 0.56f)
+                // High translucency over live BlurEffect so course colors bloom cleanly through the glass
+                if (colors.isDark) {
+                    Color(0x7828282D) to Color(0x6616161A)
+                } else {
+                    Color(0x9CFFFFFF) to Color(0x82F2F2F6)
+                }
             } else {
                 colors.navPillFillTop to colors.navPillFillBottom
             }
         }
         style == GlassSurfaceStyle.TINTED_ACCENT -> {
+            // Subtle elevated luminous frosted highlight (neutral glass, no gaudy cyan fill)
             if (colors.isDark) {
-                colors.accent.copy(alpha = 0.28f) to colors.accentSecondary.copy(alpha = 0.16f)
+                Color(0xD62A2A30) to Color(0xBD1B1B20)
             } else {
-                colors.accent.copy(alpha = 0.16f) to colors.accentSecondary.copy(alpha = 0.09f)
+                Color(0xEBFFFFFF) to Color(0xCCF3F3F7)
             }
         }
         style == GlassSurfaceStyle.ERROR_SOFT -> {
-            colors.errorSoft to colors.errorSoft.copy(alpha = colors.errorSoft.alpha * 0.7f)
+            colors.errorSoft to colors.errorSoft.copy(alpha = colors.errorSoft.alpha * 0.72f)
         }
         else -> colors.cardFillTop to colors.cardFillBottom
     }
 
     val borderBrush = remember(colors, style) {
-        if (style == GlassSurfaceStyle.TINTED_ACCENT) {
+        if (style == GlassSurfaceStyle.ERROR_SOFT) {
             Brush.linearGradient(
                 colors = listOf(
-                    colors.borderTopLeft,
-                    colors.accent.copy(alpha = if (colors.isDark) 0.45f else 0.32f),
-                    colors.borderBottomRight
-                )
-            )
-        } else if (style == GlassSurfaceStyle.ERROR_SOFT) {
-            Brush.linearGradient(
-                colors = listOf(
-                    colors.error.copy(alpha = 0.45f),
+                    colors.error.copy(alpha = 0.46f),
                     colors.error.copy(alpha = 0.22f)
                 )
             )
         } else {
-            Brush.linearGradient(
+            Brush.verticalGradient(
                 colors = listOf(
                     colors.borderTopLeft,
                     colors.borderMiddle,
@@ -298,34 +281,28 @@ fun LiquidGlassSurface(
             }
         }
 
-        // Layer 2: Multi-stop frosted tint + top specular sheen + subtle diagonal refraction
+        // Layer 2: Multi-stop neutral frosted fill + top specular sheen + bottom internal bounce reflection
         Box(
             modifier = Modifier
                 .matchParentSize()
                 .drawWithCache {
-                    val fillBrush = Brush.linearGradient(
-                        colors = listOf(fillTop, fillBottom),
-                        start = Offset.Zero,
-                        end = Offset(size.width * 0.65f, size.height)
+                    val fillBrush = Brush.verticalGradient(
+                        colors = listOf(fillTop, fillBottom)
                     )
                     val topSpecularBrush = Brush.verticalGradient(
                         colors = listOf(colors.topSheen, Color.Transparent),
                         startY = 0f,
-                        endY = (size.height * 0.36f).coerceAtLeast(18f)
+                        endY = (size.height * 0.34f).coerceAtLeast(16f)
                     )
-                    val diagonalRefraction = Brush.linearGradient(
-                        colors = listOf(
-                            Color.Transparent,
-                            colors.refractionGlow,
-                            Color.Transparent
-                        ),
-                        start = Offset(0f, size.height * 0.8f),
-                        end = Offset(size.width, size.height * 0.1f)
+                    val bottomBounceBrush = Brush.verticalGradient(
+                        colors = listOf(Color.Transparent, colors.bottomReflection),
+                        startY = size.height * 0.78f,
+                        endY = size.height
                     )
                     onDrawBehind {
                         drawRect(brush = fillBrush)
-                        drawRect(brush = diagonalRefraction)
                         drawRect(brush = topSpecularBrush)
+                        drawRect(brush = bottomBounceBrush)
                     }
                 }
                 .border(width = borderWidth, brush = borderBrush, shape = shape)
@@ -348,7 +325,7 @@ fun LiquidGlassSurface(
 }
 
 /**
- * Floating capsule pill button — primary filled luminous glass or secondary frosted glass.
+ * Floating capsule pill button — high-contrast monochrome glass primary or translucent frosted secondary.
  */
 @Composable
 fun LiquidGlassButton(
@@ -366,18 +343,18 @@ fun LiquidGlassButton(
 
     val bgBrush = when {
         !enabled -> Brush.linearGradient(
-            listOf(colors.textTertiary.copy(alpha = 0.25f), colors.textTertiary.copy(alpha = 0.18f))
+            listOf(colors.textTertiary.copy(alpha = 0.24f), colors.textTertiary.copy(alpha = 0.16f))
         )
         destructive && primary -> Brush.linearGradient(
-            listOf(colors.error, colors.error.copy(alpha = 0.84f))
+            listOf(colors.error, colors.error.copy(alpha = 0.86f))
         )
         destructive -> Brush.linearGradient(
-            listOf(colors.errorSoft, colors.errorSoft.copy(alpha = 0.12f))
+            listOf(colors.errorSoft, colors.errorSoft.copy(alpha = 0.10f))
         )
-        primary -> Brush.linearGradient(
+        primary -> Brush.verticalGradient(
             listOf(colors.accentFillStart, colors.accentFillEnd)
         )
-        else -> Brush.linearGradient(
+        else -> Brush.verticalGradient(
             listOf(colors.chipFillTop, colors.chipFillBottom)
         )
     }
@@ -386,20 +363,20 @@ fun LiquidGlassButton(
         !enabled -> colors.textTertiary
         destructive && primary -> Color.White
         destructive -> colors.error
-        primary -> Color.White
+        primary -> colors.onAccentFill
         else -> colors.textPrimary
     }
 
     val borderBrush = if (primary && enabled) {
-        Brush.linearGradient(
-            listOf(Color.White.copy(alpha = 0.55f), Color.White.copy(alpha = 0.15f))
+        Brush.verticalGradient(
+            listOf(Color.White.copy(alpha = if (colors.isDark) 0.70f else 0.26f), Color.White.copy(alpha = 0.08f))
         )
     } else if (destructive) {
         Brush.linearGradient(
             listOf(colors.error.copy(alpha = 0.45f), colors.error.copy(alpha = 0.18f))
         )
     } else {
-        Brush.linearGradient(
+        Brush.verticalGradient(
             listOf(colors.borderTopLeft, colors.borderBottomRight)
         )
     }
@@ -410,10 +387,10 @@ fun LiquidGlassButton(
             .then(
                 if (primary && enabled) {
                     Modifier.shadow(
-                        elevation = 8.dp,
+                        elevation = 6.dp,
                         shape = shape,
-                        ambientColor = (if (destructive) colors.error else colors.accent).copy(alpha = 0.32f),
-                        spotColor = (if (destructive) colors.error else colors.accent).copy(alpha = 0.32f)
+                        ambientColor = colors.shadowColor,
+                        spotColor = colors.shadowColor
                     )
                 } else {
                     Modifier
@@ -425,13 +402,13 @@ fun LiquidGlassButton(
                 if (primary && enabled) {
                     drawRect(
                         brush = Brush.verticalGradient(
-                            colors = listOf(Color.White.copy(alpha = 0.24f), Color.Transparent),
-                            endY = size.height * 0.5f
+                            colors = listOf(Color.White.copy(alpha = 0.16f), Color.Transparent),
+                            endY = size.height * 0.45f
                         )
                     )
                 }
             }
-            .border(0.9.dp, borderBrush, shape)
+            .border(0.85.dp, borderBrush, shape)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .padding(horizontal = 16.dp),
         contentAlignment = Alignment.Center
@@ -461,7 +438,7 @@ fun LiquidGlassButton(
 }
 
 /**
- * Compact circular frosted icon button used inside floating toolbars & detail headers.
+ * Compact circular frosted icon button used inside floating toolbars & headers.
  */
 @Composable
 fun LiquidGlassCircleButton(
@@ -476,7 +453,7 @@ fun LiquidGlassCircleButton(
 ) {
     val colors = LocalLiquidGlassColors.current
     val resolvedTint = when {
-        !enabled -> colors.textTertiary.copy(alpha = 0.5f)
+        !enabled -> colors.textTertiary.copy(alpha = 0.45f)
         tint != null -> tint
         else -> colors.textPrimary
     }
@@ -499,7 +476,7 @@ fun LiquidGlassCircleButton(
 }
 
 /**
- * Small frosted glass capsule pill for badges, tags, and quick chips.
+ * Small frosted glass capsule pill for tags, quick navigation, and option chips.
  */
 @Composable
 fun LiquidGlassChip(
@@ -511,19 +488,21 @@ fun LiquidGlassChip(
     onClick: (() -> Unit)? = null
 ) {
     val colors = LocalLiquidGlassColors.current
-    val accentColor = tint ?: colors.accent
+    val useCustomTint = tint != null
     val bgColor = when {
-        selected -> accentColor.copy(alpha = if (colors.isDark) 0.34f else 0.16f)
-        else -> if (colors.isDark) colors.chipFillTop else colors.chipFillTop
+        selected && useCustomTint -> tint!!.copy(alpha = if (colors.isDark) 0.28f else 0.14f)
+        selected -> colors.accentFillStart
+        else -> colors.chipFillTop
     }
     val textColor = when {
-        selected -> if (colors.isDark) Color.White else accentColor
+        selected && useCustomTint -> if (colors.isDark) Color.White else tint!!
+        selected -> colors.onAccentFill
         else -> colors.textSecondary
     }
-    val borderColor = if (selected) {
-        accentColor.copy(alpha = if (colors.isDark) 0.65f else 0.45f)
-    } else {
-        colors.borderMiddle
+    val borderColor = when {
+        selected && useCustomTint -> tint!!.copy(alpha = if (colors.isDark) 0.62f else 0.42f)
+        selected -> colors.borderTopLeft
+        else -> colors.borderMiddle
     }
 
     Row(
@@ -556,7 +535,7 @@ fun LiquidGlassChip(
 }
 
 /**
- * Compact status pill badge (e.g., "本周", "进行中", "Excel 导入").
+ * Compact status pill badge (neutral glass by default, restrained semantic tint when supplied).
  */
 @Composable
 fun LiquidGlassBadge(
@@ -566,18 +545,18 @@ fun LiquidGlassBadge(
     filled: Boolean = false
 ) {
     val colors = LocalLiquidGlassColors.current
-    val baseTint = tint ?: colors.accent
-    val bg = if (filled) {
-        if (tint == null || tint == colors.accent) colors.accentFillStart
-        else if (tint == colors.accentSecondary) colors.accentFillEnd
-        else baseTint
-    } else {
-        baseTint.copy(alpha = if (colors.isDark) 0.25f else 0.14f)
+    val isNeutralAccent = tint == null || tint == colors.accent
+    val bg = when {
+        filled && isNeutralAccent -> colors.accentFillStart
+        filled -> tint!!
+        isNeutralAccent -> colors.accentSoft
+        else -> tint!!.copy(alpha = if (colors.isDark) 0.24f else 0.14f)
     }
-    val fg = if (filled) {
-        Color.White
-    } else {
-        if (colors.isDark) baseTint else baseTint
+    val fg = when {
+        filled && isNeutralAccent -> colors.onAccentFill
+        filled -> if (colors.isDark && tint == colors.liveStatus) Color(0xFF062114) else Color.White
+        isNeutralAccent -> colors.textPrimary
+        else -> tint!!
     }
 
     Text(
@@ -591,7 +570,7 @@ fun LiquidGlassBadge(
             .background(bg)
             .border(
                 width = 0.6.dp,
-                color = if (filled) Color.White.copy(alpha = 0.3f) else baseTint.copy(alpha = 0.28f),
+                color = if (filled) Color.White.copy(alpha = 0.22f) else colors.borderMiddle,
                 shape = CircleShape
             )
             .padding(horizontal = 8.dp, vertical = 2.5.dp)
@@ -599,7 +578,7 @@ fun LiquidGlassBadge(
 }
 
 /**
- * Capsule segmented glass selector replacing clunky Material SegmentedButtonRow.
+ * Capsule segmented glass selector with crisp monochrome active pill.
  */
 @Composable
 fun <T> LiquidGlassSegmentedControl(
@@ -610,7 +589,7 @@ fun <T> LiquidGlassSegmentedControl(
     modifier: Modifier = Modifier
 ) {
     val colors = LocalLiquidGlassColors.current
-    val trackBg = if (colors.isDark) Color(0x550C1422) else Color(0x66DCE7F5)
+    val trackBg = if (colors.isDark) Color(0x660B0B0D) else Color(0x52D8D8E0)
 
     Row(
         modifier = modifier
@@ -625,7 +604,7 @@ fun <T> LiquidGlassSegmentedControl(
             val selected = item == selectedItem
             val pillColor by animateColorAsState(
                 targetValue = if (selected) {
-                    if (colors.isDark) colors.elevatedFillTop else Color.White.copy(alpha = 0.94f)
+                    if (colors.isDark) Color(0xFF34343A) else Color.White.copy(alpha = 0.96f)
                 } else {
                     Color.Transparent
                 },
@@ -633,7 +612,7 @@ fun <T> LiquidGlassSegmentedControl(
                 label = "segment_bg"
             )
             val txtColor by animateColorAsState(
-                targetValue = if (selected) colors.accent else colors.textSecondary,
+                targetValue = if (selected) colors.textPrimary else colors.textSecondary,
                 animationSpec = tween(180),
                 label = "segment_fg"
             )
@@ -648,7 +627,7 @@ fun <T> LiquidGlassSegmentedControl(
                             Modifier
                                 .shadow(3.dp, CircleShape, ambientColor = colors.shadowColor, spotColor = colors.shadowColor)
                                 .background(pillColor)
-                                .border(0.7.dp, colors.borderTopLeft, CircleShape)
+                                .border(0.75.dp, colors.borderTopLeft, CircleShape)
                         } else {
                             Modifier.background(pillColor)
                         }
@@ -690,7 +669,7 @@ fun LiquidGlassDivider(modifier: Modifier = Modifier) {
 }
 
 /**
- * Translucent glass modal dialog with soft corners and luminous rim.
+ * Translucent neutral glass modal dialog with crisp perimeter highlight.
  */
 @Composable
 fun LiquidGlassDialog(
@@ -711,7 +690,7 @@ fun LiquidGlassDialog(
             shape = RoundedCornerShape(28.dp),
             style = GlassSurfaceStyle.ELEVATED,
             elevation = 16.dp,
-            customTint = if (colors.isDark) Color(0xFF1A2538) else Color(0xFFF9FCFF)
+            customTint = if (colors.isDark) Color(0xFF1D1D20) else Color(0xFFFAFAFC)
         ) {
             Column(
                 modifier = Modifier

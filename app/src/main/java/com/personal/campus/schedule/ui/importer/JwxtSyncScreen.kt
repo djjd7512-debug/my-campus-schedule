@@ -445,14 +445,14 @@ fun JwxtSyncScreen(
                                 Icon(
                                     imageVector = Icons.Rounded.Lock,
                                     contentDescription = "HTTPS",
-                                    tint = if (isOfficialHost) glassColors.accentSecondary else glassColors.textSecondary,
+                                    tint = if (isOfficialHost) glassColors.liveStatus else glassColors.textSecondary,
                                     modifier = Modifier.size(11.dp)
                                 )
                             }
                             Text(
                                 text = displayHost + if (isOfficialHost) " · 官方域名" else "",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = if (isOfficialHost) glassColors.accentSecondary else glassColors.textSecondary,
+                                color = if (isOfficialHost) glassColors.liveStatus else glassColors.textSecondary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )

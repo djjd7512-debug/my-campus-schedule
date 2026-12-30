@@ -252,7 +252,7 @@ fun CourseEditorSheet(
                                     text = DateTimeUtils.dayOfWeekShortLabel(d),
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (selected) Color.White else glassColors.textPrimary
+                                    color = if (selected) glassColors.onAccentFill else glassColors.textPrimary
                                 )
                             }
                         }
@@ -343,7 +343,7 @@ fun CourseEditorSheet(
                                         text = "$w",
                                         style = MaterialTheme.typography.labelMedium,
                                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                        color = if (selected) Color.White else glassColors.textPrimary
+                                        color = if (selected) glassColors.onAccentFill else glassColors.textPrimary
                                     )
                                 }
                             }

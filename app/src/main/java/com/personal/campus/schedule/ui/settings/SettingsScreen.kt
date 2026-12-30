@@ -114,7 +114,7 @@ fun SettingsScreen(
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp)
                 .padding(top = 4.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             feedbackBanner?.let { msg ->
                 LiquidGlassSurface(
@@ -271,8 +271,9 @@ fun SettingsScreen(
                         checked = state.userSettings.showNonCurrentWeek,
                         onCheckedChange = { viewModel.setShowNonCurrentWeek(it) },
                         colors = SwitchDefaults.colors(
-                            checkedThumbColor = Color.White,
-                            checkedTrackColor = glassColors.accent,
+                            checkedThumbColor = glassColors.onAccentFill,
+                            checkedTrackColor = glassColors.accentFillStart,
+                            uncheckedThumbColor = glassColors.textSecondary,
                             uncheckedTrackColor = glassColors.chipFillBottom
                         )
                     )
@@ -588,7 +589,7 @@ private fun SettingsGlassGroup(
         Text(
             text = title,
             style = MaterialTheme.typography.labelLarge,
-            color = glassColors.accent,
+            color = glassColors.textSecondary,
             modifier = Modifier.padding(start = 6.dp)
         )
         LiquidGlassSurface(

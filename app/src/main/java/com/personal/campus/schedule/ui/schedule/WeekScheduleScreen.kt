@@ -707,7 +707,7 @@ private fun WeekFloatingHeader(
                                 fontSize = 10.sp,
                                 lineHeight = 12.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = Color.White,
+                                color = glassColors.onAccentFill,
                                 modifier = Modifier
                                     .clip(CircleShape)
                                     .background(glassColors.accentFillStart)
@@ -895,14 +895,14 @@ private fun WeekdayGlassHeaderRow(
                         fontSize = 11.sp,
                         lineHeight = 13.sp,
                         fontWeight = if (isToday) FontWeight.Bold else FontWeight.Medium,
-                        color = if (isToday) Color.White else glassColors.textPrimary
+                        color = if (isToday) glassColors.onAccentFill else glassColors.textPrimary
                     )
                     if (date != null) {
                         Text(
                             text = DateTimeUtils.formatMonthDay(date),
                             fontSize = 9.5.sp,
                             lineHeight = 11.sp,
-                            color = if (isToday) Color.White.copy(alpha = 0.92f) else glassColors.textSecondary
+                            color = if (isToday) glassColors.onAccentFill.copy(alpha = 0.85f) else glassColors.textSecondary
                         )
                     }
                 }
@@ -1143,8 +1143,8 @@ private fun WeekPickerGlassSheet(
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = if (isSelected || isCurrent) FontWeight.Bold else FontWeight.Medium,
                                 color = when {
-                                    isSelected -> Color.White
-                                    isCurrent -> glassColors.accent
+                                    isSelected -> glassColors.onAccentFill
+                                    isCurrent -> glassColors.textPrimary
                                     else -> glassColors.textPrimary
                                 }
                             )
@@ -1153,7 +1153,7 @@ private fun WeekPickerGlassSheet(
                                     text = "本周",
                                     fontSize = 8.5.sp,
                                     lineHeight = 10.sp,
-                                    color = if (isSelected) Color.White.copy(alpha = 0.9f) else glassColors.accent
+                                    color = if (isSelected) glassColors.onAccentFill.copy(alpha = 0.85f) else glassColors.textSecondary
                                 )
                             }
                         }
