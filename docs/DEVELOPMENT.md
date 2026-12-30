@@ -129,3 +129,27 @@ Data Layer
 - **混合调度策略**：时间敏感提醒（课前、次日 21:30、个人定时日程、早间节日/节气合并问候、当日最后一节课结束）通过 `AlarmManager`（具备 `SCHEDULE_EXACT_ALARM` 时使用 `setExactAndAllowWhileIdle`，未授权时安全降级为 `setAndAllowWhileIdle`）；配合 `WorkManager`（`ReminderSyncWorker`，6 小时间隔周期对账）兜底，无常驻前台服务。
 - **触发时动态核验与防骚扰**：`ReminderReceiver` 触发时重新查询当前 Room 课表与系统日历（课程取消/调课后自动跳过过期提醒），通过 `ReminderSchedulePlanner` 执行勿扰时间段检查、同一事件去重及超过 45 分钟的过期通知拦截；并监听 `BOOT_COMPLETED`、`MY_PACKAGE_REPLACED`、`DATE_CHANGED`、`TIME_CHANGED`、`TIMEZONE_CHANGED` 与精确闹钟权限变更广播自动重建提醒队列。
 - **全链路联动**：在 `ScheduleApplication` 启动、`WeekScheduleViewModel` 增删改课及 `ImportViewModel` 导入提交后，统一刷新桌面小组件、重排提醒并在开启自动同步时异步同步系统日历。
+
+---
+
+## 8. V1.2.1 顶部横幅通知、GitHub 在线更新与首次登录同步加固
+
+### 8.1 P0 首次登录后自动同步容错（`JwxtSyncStateMachine.kt`、`JwxtSyncScreen.kt`、`ImportViewModel.kt`）
+
+- **根因定位**：旧版在首次完成统一身份认证后存在 4 类时序隐患：① 离开 `auth.ccsut.cn` 后停留在 `zts.ccsut.cn/portal/...` 网关页未继续跳转；② 抵达 `tls.ccsut.cn` 瞬间会话 Cookie 尚未落定导致首次 `getXlzc` 返回 401，状态机无重试直接跳回融合门户；③ 重定向打断在途 `fetch('/admin/api/getXlzc')` 时 `sessionProbeInFlight` 布尔锁永不复位；④ 未在 `DownloadListener` / `ImportViewModel` 施加单飞去重锁。
+- **修复设计**：
+  - 引入单调递增 `activeProbeToken` 与 5 秒看门狗取代不可复位的布尔锁；每次离开登录页/抵达门户/教务页主动调用 `CookieManager.getInstance().flush()`。
+  - 纯 Kotlin 策略 `JwxtSyncStateMachine.evaluatePostAuthProbeFailure()` 对认证后未就绪会话执行最多 4 次阶梯重试（`600ms / 1200ms / 1800ms / 2500ms`）并在适当时机单次重载 `JWXT_ADMIN_URL`；针对认证后停留在 `zts.ccsut.cn/portal/...` 与 `tls.ccsut.cn/admin/caslogin` 分别增加受控接续跳转。
+  - 全链路受 `MAX_AUTO_REDIRECT_BUDGET = 6` 防死循环预算约束；失败时降级至手动辅助模式且**不清除已有合法 Cookie**。
+  - 通过 `shouldAcceptDownloadTrigger`（10 秒同指纹防重窗口）与 `ImportViewModel` 的 `AtomicBoolean` 单飞锁杜绝重复下载与重复入库。
+
+### 8.2 类微信顶部横幅通知与旧渠道无缝升级（`ReminderNotificationHelper.kt`）
+
+- Android 8+ 通知渠道一旦创建其重要级/声音/振动即不可变更。V1.2.1 采用版本化配置编码渠道 ID（`v2_<category>_b{0|1}_s{0|1}_v{0|1}`），在启动、同步及设置变更时自动删除 V1.2.0 遗留渠道（`channel_*`）与过期的历史档位渠道，系统通知设置始终仅保留 5 个整洁渠道（课前提醒、明日安排与人文关怀、个人日程提醒、节日与节气祝福、应用版本更新）。
+- 开启横幅时配置 `NotificationManager.IMPORTANCE_HIGH` + `PRIORITY_HIGH` + `VISIBILITY_PUBLIC` + 声音/双脉冲振动独立控制；关闭横幅时自动回落至 `IMPORTANCE_DEFAULT`；绝不申请 `SYSTEM_ALERT_WINDOW` 悬浮窗权限。
+
+### 8.3 公开 GitHub Releases 在线更新与 APK 安全校验（`data/update/`、`ui/update/`）
+
+- **零 Token 公开检查**：`GitHubReleaseParser` 纯 Kotlin 解析 `releases/latest` 及 `releases?per_page=10`，严格过滤 `draft`、`prerelease` 与非稳定语义版本，支持跳过版本（手动检查自动忽略跳过标记）。
+- **周期调度与网络感知**：启动延迟 1.5s 异步检查 + `WorkManager` 每 6 小时周期任务（`NetworkType.CONNECTED`），结合 `ConnectivityManager` 区分 Wi-Fi/不计费网络执行「仅在 Wi-Fi 下自动下载」。
+- **五重安全校验（`ApkVerifier`）**：下载至 `cacheDir/updates/*.tmp` 并在原子重命名与唤起 `FileProvider` 安装前强制校验：① 非空与字节大小一致；② ZIP/APK 结构含 `AndroidManifest.xml` 与 `classes*.dex`；③ SHA-256 摘要与 GitHub 资产 `digest` 一致；④ `packageName == context.packageName` 且 `longVersionCode` 严格递增；⑤ APK 签名证书 SHA-256 与当前已安装应用完全一致，保证覆盖安装不丢课表、Room 数据库、日历映射及 DataStore 设置。安装动作始终交由系统安装器由用户显式确认。

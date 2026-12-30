@@ -9,6 +9,7 @@ import com.personal.campus.schedule.data.calendar.SystemCalendarManager
 import com.personal.campus.schedule.data.local.entity.SemesterEntity
 import com.personal.campus.schedule.data.local.entity.TimeSlotEntity
 import com.personal.campus.schedule.data.preferences.UserSettings
+import com.personal.campus.schedule.data.update.AppUpdateUiState
 import com.personal.campus.schedule.domain.care.CareMessageEngine
 import com.personal.campus.schedule.domain.model.GlassEffectMode
 import com.personal.campus.schedule.domain.model.ThemeMode
@@ -40,7 +41,8 @@ data class SettingsUiState(
     val semester: SemesterEntity? = null,
     val timeSlots: List<TimeSlotEntity> = emptyList(),
     val userSettings: UserSettings = UserSettings(),
-    val capabilities: RuntimeCapabilityStatus = RuntimeCapabilityStatus()
+    val capabilities: RuntimeCapabilityStatus = RuntimeCapabilityStatus(),
+    val updateState: AppUpdateUiState = AppUpdateUiState()
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -67,13 +69,15 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         repository.activeSemesterFlow,
         timeSlotsFlow,
         preferences.settingsFlow,
-        capabilitiesFlow
-    ) { semester, slots, settings, caps ->
+        capabilitiesFlow,
+        app.updateManager.uiState
+    ) { semester, slots, settings, caps, updateState ->
         SettingsUiState(
             semester = semester,
             timeSlots = slots,
             userSettings = settings,
-            capabilities = caps
+            capabilities = caps,
+            updateState = updateState
         )
     }.stateIn(
         scope = viewModelScope,
@@ -298,6 +302,61 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch { preferences.setQuietHoursRange(startMinute, endMinute) }
     }
 
+    // --- V1.2.1 Heads-up Banner / Sound / Vibration Controls ---
+
+    fun setNotificationBannerEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferences.setNotificationBannerEnabled(enabled)
+            val updated = preferences.getSnapshot()
+            ReminderNotificationHelper.syncChannelsForSettings(app, updated)
+        }
+    }
+
+    fun setNotificationSoundEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferences.setNotificationSoundEnabled(enabled)
+            val updated = preferences.getSnapshot()
+            ReminderNotificationHelper.syncChannelsForSettings(app, updated)
+        }
+    }
+
+    fun setNotificationVibrationEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferences.setNotificationVibrationEnabled(enabled)
+            val updated = preferences.getSnapshot()
+            ReminderNotificationHelper.syncChannelsForSettings(app, updated)
+        }
+    }
+
+    // --- V1.2.1 GitHub Online Update Controls ---
+
+    fun setAutoCheckUpdatesEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferences.setAutoCheckUpdatesEnabled(enabled)
+            app.updateManager.syncPeriodicWorker(enabled)
+        }
+    }
+
+    fun setWifiOnlyAutoDownload(enabled: Boolean) {
+        viewModelScope.launch {
+            preferences.setWifiOnlyAutoDownload(enabled)
+        }
+    }
+
+    fun clearSkippedUpdateTag() {
+        viewModelScope.launch {
+            preferences.setSkippedUpdateTag("")
+        }
+    }
+
+    fun checkForUpdatesNow() {
+        app.updateManager.openDialogIfAvailableOrCheck()
+    }
+
+    fun forceCheckForUpdatesNow() {
+        app.updateManager.checkForUpdatesManually()
+    }
+
     fun sendPreviewNextDayNotification(onResult: (String) -> Unit) {
         viewModelScope.launch {
             if (!ReminderNotificationHelper.hasNotificationPermission(app)) {
@@ -338,7 +397,17 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                 scheduledTriggerMillis = System.currentTimeMillis(),
                 bypassQuietHours = true
             )
-            onResult(if (posted) "已发送次日安排通知预览，请下拉通知栏查看" else "通知发送失败，请检查系统通知开关")
+            onResult(
+                if (posted) {
+                    if (settings.notificationBannerEnabled) {
+                        "已发送顶部横幅预览通知，请留意屏幕上方弹出"
+                    } else {
+                        "已发送预览通知，请下拉通知栏查看"
+                    }
+                } else {
+                    "通知发送失败，请检查系统通知开关"
+                }
+            )
         }
     }
 }

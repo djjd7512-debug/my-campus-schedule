@@ -315,3 +315,33 @@ gradle testDebugUnitTest --rerun-tasks --console=plain \
 - [ ] **⏳ 待真机实测 — 厂商系统日历与云同步账户兼容性**：真实手机上厂商自带日历（含内置中国法定节假日/调休订阅源、本地日历及 Google/小米/OPPO/华为/CalDAV 云同步日历）的读写兼容性与节日订阅字段差异。
 - [ ] **⏳ 待真机实测 — 多日连续真实运行稳定性**：跨越工作日、补课周末、法定节假日及系统时区/日期变更后的长期提醒准时率与电量消耗表现。
 - [ ] **⏳ 待真机实测 — 真实教务账号线上同步回归**：在真实手机使用本人学校账号验证 `v1.2.0` 覆盖安装后教务全自动同步及同步后自动触发提醒重排/系统日历增量更新闭环。
+
+---
+
+## 14. V1.2.1 顶部横幅通知、GitHub 在线更新与 P0 首次登录同步修复验收（已执行并通过）
+
+在 V1.2.0 稳定版本基础上升级至 `versionCode=8 / versionName=1.2.1`（签名指纹 `47a5fe21...7da7311` 与包名 `com.personal.campus.schedule` 完全不变，支持覆盖安装无损保留 Room v2 数据、日历映射与 DataStore 设置）。
+
+### 14.1 自动化与模拟器实测验证矩阵
+
+| 类别 | 检查项 | 结果 | 实测详情 |
+| --- | --- | --- | --- |
+| JVM 单元测试 | P0 首次登录后会话阶梯重试、重载、预算防循环与重复下载防护 | **PASS** | `V121UpdatesBannersAndFirstLoginTest` 验证 4 次阶梯退避（600/1200/1800/2500ms）、`caslogin`/第 3 次单次重载、冷启 401 直引登录、6 次全局重定向上限、网关门户识别及 10s 重复下载屏蔽 |
+| JVM 单元测试 | 顶部横幅/声音/振动独立渠道 ID 编码与旧渠道映射 | **PASS** | 验证 5 类渠道由 V1.2.0 键名准确映射至 `v2_*_b{0|1}_s{0|1}_v{0|1}` |
+| JVM 单元测试 | GitHub Releases 解析、SemVer 比较、预发布/草稿过滤与跳过版本 | **PASS** | 验证真实 GitHub API JSON（含 `digest: sha256:...`、转义 Markdown 更新日志、多资产优选 `*release*.apk`）及 `prerelease`/`draft`/`skippedTag` 过滤 |
+| JVM 单元测试 | APK 文件完整性、SHA-256、包名、版本降级与签名一致性校验 | **PASS** | 验证正常 ZIP/APK + SHA-256 放行，异常大小、篡改哈希、HTML 伪包、错误包名、同版本/降级及签名不匹配全部拒绝 |
+| JVM 单元测试 | V1.0 / V1.1.5 / V1.2.0 全量回归 | **PASS (41/41)** | 全部 33 项原有单测（含双份真实 `.xlsx` 样本）+ 8 项 V1.2.1 新增单测全部通过 |
+| 模拟器仪器测试 | P0 真实 Chromium WebView 首次登录故障复现与自动恢复 | **PASS** | `V121EmulatorRegressionTest` 实测 `auth.ccsut.cn` → 停滞的 `zts.ccsut.cn/portal/shortcut.html`（自动接续跳转）→ 连续 2 次 `getXlzc` HTTP 401（自动阶梯重试成功）→ `queryKbForXsd` iframe 导出 → 双重下载触发屏蔽（`acceptedDownloads=1`）并完整解析课表 |
+| 模拟器仪器测试 | 真实 Android 15 通知渠道旧版迁移、三开关独立切换与零悬浮窗审计 | **PASS** | 预置 V1.2.0 `IMPORTANCE_DEFAULT` 渠道后验证自动删除旧渠道、5 个 `v2_*_b1_s1_v1` 渠道均达 `IMPORTANCE_HIGH`、切换声音/横幅无冗余渠道残留，且 Manifest 未申请 `SYSTEM_ALERT_WINDOW` |
+| 模拟器仪器测试 | 真实 Android 15 `PackageManager` 签名/包名/版本号校验与 `FileProvider` | **PASS** | 使用已安装 APK 验证真实证书匹配放行、生产模式拦截同版本非升级，并验证 `content://...fileprovider` URI 生成 |
+| 模拟器仪器测试 | 全量历史仪器测试回归 | **PASS (15/15)** | 10 项 `JwxtWebViewAutomationTest` + 2 项 V1.2 日历/提醒测试 + 3 项 V1.2.1 仪器测试全部通过（0 失败，0 跳过） |
+| 升级兼容与数据留存 | `v1.2.0 (versionCode=7)` 直接覆盖安装 `v1.2.1 (versionCode=8)` | **PASS** | `adb install -r` 覆盖安装成功，签名指纹一致，原有 17 门课程与设置无损保留，`UpgradeFatalCount=0` |
+| 渠道迁移与周期任务 | `dumpsys notification` & `dumpsys jobscheduler` 实时核验 | **PASS** | 确认旧 `channel_*` 标记 `mDeleted=true`，5 个 `v2_*_b1_s1_v1` 均处于 `mImportance=4 (IMPORTANCE_HIGH)`、`mVibrationPattern=[0,140,80,140]`；确认 2 个 WorkManager 周期任务（提醒对账 + 每 6 小时 GitHub 更新检查）在线 |
+| 真实横幅与公开更新实测 | 顶部横幅实拍（浅/深色）+ 真实公开 GitHub API 在线检查 | **PASS** | 实拍捕获浅色与深色模式下屏幕顶部弹出的类微信系统横幅；点击「检查更新」匿名直连 `api.github.com/repos/djjd7512-debug/my-campus-schedule/releases/latest` 成功返回「当前已是最新稳定版本（v1.2.1）」 |
+| Release 构建与安全审计 | `lintVitalRelease` + `assembleRelease` + `aapt2` 权限与隐私审计 | **PASS** | `app-release.apk` **2,051,015 B（1.96 MB）**，138 个 ZIP 条目，0 编译告警，0 LintVital 错误，`PrivacyBadCount=0`，`HasOverlayPerm=False` |
+
+### 14.2 待真机验证项目
+
+- [ ] **⏳ 待真机实测 — 首次清除会话后的真实教务账号首次登录全自动同步**：请在真机清除同步会话（点击「重新登录」）后完成一次真实统一身份认证与滑块验证，观察是否无需退出重进即可自动完成跳转、会话重试核验与课表同步。
+- [ ] **⏳ 待真机实测 — 国产 ROM 顶部横幅默认策略**：ColorOS / HyperOS / MIUI / HarmonyOS 等系统对新装应用可能默认关闭「横幅通知/悬浮通知」开关，如未弹出顶部横幅，可在设置页点击「通知渠道」直达系统管理页开启。
+- [ ] **⏳ 待真机实测 — 真实手机网络下跨版本在线下载与系统安装器覆盖升级**：待后续发布高于 `v1.2.1` 的稳定版时，在真机验证 Wi-Fi 自动预下载、液态玻璃更新弹窗进度展示及系统安装器确认覆盖升级全链路。

@@ -104,6 +104,7 @@ import com.personal.campus.schedule.data.importer.JwxtExcelDownloader
 import com.personal.campus.schedule.data.importer.JwxtOnlineImportConfig
 import com.personal.campus.schedule.data.importer.JwxtPageCategory
 import com.personal.campus.schedule.data.importer.JwxtSyncStateMachine
+import com.personal.campus.schedule.data.importer.PostAuthProbeAction
 import com.personal.campus.schedule.data.importer.SyncStage
 import com.personal.campus.schedule.ui.components.GlassSurfaceStyle
 import com.personal.campus.schedule.ui.components.LiquidGlassBackdrop
@@ -142,7 +143,7 @@ internal fun buildStandardMobileUserAgent(defaultUa: String): String {
  */
 private class JwxtSyncBridge(
     private val mainHandler: Handler,
-    private val onSessionProbeResult: (httpStatus: Int, retZero: Boolean) -> Unit,
+    private val onSessionProbeResult: (probeToken: Int, httpStatus: Int, retZero: Boolean) -> Unit,
     private val onScheduleLocated: (runId: Int, outcome: String, diag: String) -> Unit,
     private val onScheduleReady: (runId: Int, ready: Boolean, diag: String) -> Unit,
     private val onExportStep: (runId: Int, step: String, diag: String) -> Unit,
@@ -153,8 +154,8 @@ private class JwxtSyncBridge(
     private val onRenderDiagReport: (summary: String) -> Unit
 ) {
     @JavascriptInterface
-    fun reportSessionProbe(httpStatus: Int, retZero: Boolean) {
-        mainHandler.post { onSessionProbeResult(httpStatus, retZero) }
+    fun reportSessionProbe(probeToken: Int, httpStatus: Int, retZero: Boolean) {
+        mainHandler.post { onSessionProbeResult(probeToken, httpStatus, retZero) }
     }
 
     @JavascriptInterface
@@ -225,9 +226,14 @@ fun JwxtSyncScreen(
     var sslErrorMessage by remember { mutableStateOf<String?>(null) }
     var exportSubstepText by remember { mutableStateOf<String?>(null) }
 
-    // Guard counters & cancellation token for event-driven automatic sync
+    // Guard counters & cancellation token for event-driven automatic sync + V1.2.1 P0 first-login recovery
     var portalAutoHopCount by remember { mutableIntStateOf(0) }
-    var sessionProbeInFlight by remember { mutableStateOf(false) }
+    var gatewayPostAuthHopCount by remember { mutableIntStateOf(0) }
+    var totalAutoRedirects by remember { mutableIntStateOf(0) }
+    var hasVisitedAuthLogin by remember { mutableStateOf(false) }
+    var activeProbeToken by remember { mutableIntStateOf(0) }
+    var sessionProbeRetryCount by remember { mutableIntStateOf(0) }
+    var postAuthAdminReloadCount by remember { mutableIntStateOf(0) }
     var sessionVerified by remember { mutableStateOf(false) }
     var syncRunId by remember { mutableIntStateOf(0) }
     var locateScheduleAttempts by remember { mutableIntStateOf(0) }
@@ -236,8 +242,31 @@ fun JwxtSyncScreen(
     var exportOriginUrl by remember { mutableStateOf<String?>(null) }
     var printSubpageExportAttempted by remember { mutableStateOf(false) }
     var exportDownloadPending by remember { mutableStateOf(false) }
+    var downloadInFlight by remember { mutableStateOf(false) }
+    var lastDownloadAcceptedAtMs by remember { mutableStateOf(0L) }
+    var lastDownloadFingerprint by remember { mutableStateOf<String?>(null) }
     var autoSyncEnabled by remember { mutableStateOf(true) }
     val popupWebViews = remember { mutableListOf<WebView>() }
+    val pendingTimers = remember { mutableListOf<Runnable>() }
+
+    fun cancelPendingPostAuthTimers() {
+        pendingTimers.forEach { mainHandler.removeCallbacks(it) }
+        pendingTimers.clear()
+    }
+
+    fun scheduleManagedTimer(delayMs: Long, action: () -> Unit) {
+        lateinit var runnable: Runnable
+        runnable = Runnable {
+            pendingTimers.remove(runnable)
+            action()
+        }
+        pendingTimers.add(runnable)
+        mainHandler.postDelayed(runnable, delayMs)
+    }
+
+    fun flushCookiesQuietly() {
+        runCatching { CookieManager.getInstance().flush() }
+    }
 
     fun nextRunId(): Int {
         syncRunId += 1
@@ -246,6 +275,8 @@ fun JwxtSyncScreen(
 
     fun cancelInPageAutomation(wv: WebView?) {
         val nextId = nextRunId()
+        activeProbeToken += 1
+        cancelPendingPostAuthTimers()
         exportDownloadPending = false
         exportSubstepText = null
         if (wv != null && JwxtOnlineImportConfig.extractDisplayHost(wv.url) == "tls.ccsut.cn") {
@@ -255,6 +286,7 @@ fun JwxtSyncScreen(
 
     fun enterManualAssist(reasonLog: String, banner: String) {
         cancelInPageAutomation(webViewRef)
+        downloadInFlight = false
         autoSyncEnabled = false
         stage = SyncStage.MANUAL_ASSIST
         statusBanner = banner
@@ -283,6 +315,9 @@ fun JwxtSyncScreen(
         }
     }
     LaunchedEffect(state.errorMessage, state.requiresRelogin, state.isParsing) {
+        if (!state.isParsing) {
+            downloadInFlight = false
+        }
         if (!state.isParsing && state.preview == null && !state.errorMessage.isNullOrBlank() && stage == SyncStage.PARSING) {
             if (state.requiresRelogin) {
                 sessionVerified = false
@@ -323,6 +358,7 @@ fun JwxtSyncScreen(
         viewModel.startNewSyncDiagnostics()
         JwxtExcelDownloader.cleanupTempDir(context.cacheDir)
         onDispose {
+            cancelPendingPostAuthTimers()
             popupWebViews.toList().forEach { pw ->
                 runCatching {
                     pw.stopLoading()
@@ -355,13 +391,20 @@ fun JwxtSyncScreen(
         viewModel.logDiag("AUTH", "用户主动触发重新登录（清理 WebView Cookie）")
         cancelInPageAutomation(webViewRef)
         portalAutoHopCount = 0
-        sessionProbeInFlight = false
+        gatewayPostAuthHopCount = 0
+        totalAutoRedirects = 0
+        hasVisitedAuthLogin = false
+        sessionProbeRetryCount = 0
+        postAuthAdminReloadCount = 0
         sessionVerified = false
         locateScheduleAttempts = 0
         directScheduleNavAttempted = false
         clickedPrintOnSchedulePage = false
         exportOriginUrl = null
         printSubpageExportAttempted = false
+        downloadInFlight = false
+        lastDownloadAcceptedAtMs = 0L
+        lastDownloadFingerprint = null
         autoSyncEnabled = true
         stage = SyncStage.AWAITING_USER_AUTH
         val cm = CookieManager.getInstance()
@@ -388,14 +431,20 @@ fun JwxtSyncScreen(
         }
     }
 
-    fun probeJwxtSession(wv: WebView) {
-        if (sessionProbeInFlight) return
-        sessionProbeInFlight = true
+    fun probeJwxtSession(wv: WebView, reasonTag: String = "initial") {
+        if (!autoSyncEnabled) return
+        cancelPendingPostAuthTimers()
+        activeProbeToken += 1
+        val token = activeProbeToken
         stage = SyncStage.VERIFYING_JWXT_SESSION
-        viewModel.logDiag("AUTH", "在 tls.ccsut.cn 同源执行 getXlzc 会话核验")
+        flushCookiesQuietly()
+        viewModel.logDiag(
+            "AUTH",
+            "在 tls.ccsut.cn 同源执行 getXlzc 会话核验 (token=$token, reason=$reasonTag, retry=$sessionProbeRetryCount, postAuth=$hasVisitedAuthLogin)"
+        )
         val js = """
             (function() {
-                fetch('/admin/api/getXlzc', { method: 'GET', credentials: 'include' })
+                fetch('/admin/api/getXlzc', { method: 'GET', credentials: 'include', cache: 'no-store' })
                   .then(function(resp) {
                       var code = resp.status;
                       return resp.text().then(function(txt) {
@@ -404,15 +453,65 @@ fun JwxtSyncScreen(
                               var obj = JSON.parse(txt);
                               ok = (obj && obj.ret === 0);
                           } catch(e) { ok = false; }
-                          JwxtSyncBridge.reportSessionProbe(code, ok);
+                          JwxtSyncBridge.reportSessionProbe($token, code, ok);
                       });
                   })
                   .catch(function() {
-                      JwxtSyncBridge.reportSessionProbe(-1, false);
+                      JwxtSyncBridge.reportSessionProbe($token, -1, false);
                   });
             })();
         """.trimIndent()
         wv.evaluateJavascript(js, null)
+
+        // Watchdog: if JS context is torn down by redirect or fetch stalls, NEVER stay stuck forever
+        scheduleManagedTimer(JwxtSyncStateMachine.PROBE_WATCHDOG_TIMEOUT_MS) {
+            if (token == activeProbeToken && !sessionVerified && autoSyncEnabled && stage == SyncStage.VERIFYING_JWXT_SESSION) {
+                viewModel.logDiag("AUTH", "getXlzc 核验超时未回调 (token=$token)，触发受控重试评估")
+                // Synthesize transient timeout code (-2) through the same post-auth policy
+                val curUrl = webViewRef?.url ?: currentUrl
+                val decision = JwxtSyncStateMachine.evaluatePostAuthProbeFailure(
+                    hasVisitedAuthLogin = hasVisitedAuthLogin,
+                    httpCode = -2,
+                    retryCount = sessionProbeRetryCount,
+                    postAuthAdminReloadCount = postAuthAdminReloadCount,
+                    totalAutoRedirects = totalAutoRedirects,
+                    currentUrl = curUrl
+                )
+                viewModel.logDiag("AUTH", "超时策略结果: action=${decision.action} | ${decision.reason}")
+                when (decision.action) {
+                    PostAuthProbeAction.RETRY_PROBE -> {
+                        sessionProbeRetryCount += 1
+                        scheduleManagedTimer(decision.delayMs) {
+                            webViewRef?.let { activeWv ->
+                                if (autoSyncEnabled && !sessionVerified &&
+                                    JwxtOnlineImportConfig.extractDisplayHost(activeWv.url) == "tls.ccsut.cn"
+                                ) {
+                                    probeJwxtSession(activeWv, reasonTag = "watchdog-retry-$sessionProbeRetryCount")
+                                }
+                            }
+                        }
+                    }
+                    PostAuthProbeAction.RELOAD_JWXT_ADMIN -> {
+                        postAuthAdminReloadCount += 1
+                        totalAutoRedirects += 1
+                        sessionProbeRetryCount += 1
+                        flushCookiesQuietly()
+                        webViewRef?.loadUrl(JwxtOnlineImportConfig.JWXT_ADMIN_URL)
+                    }
+                    PostAuthProbeAction.REDIRECT_TO_PORTAL_AUTH -> {
+                        totalAutoRedirects += 1
+                        stage = SyncStage.AWAITING_USER_AUTH
+                        webViewRef?.loadUrl(JwxtOnlineImportConfig.PORTAL_URL)
+                    }
+                    PostAuthProbeAction.FALLBACK_MANUAL_ASSIST -> {
+                        enterManualAssist(
+                            reasonLog = decision.reason,
+                            banner = "登录状态核验超时，已保留当前会话并切至手动辅助模式，可直接点击页面或刷新继续"
+                        )
+                    }
+                }
+            }
+        }
     }
 
     fun startLocateSchedule(wv: WebView) {
@@ -610,15 +709,21 @@ fun JwxtSyncScreen(
                                     showOverflowMenu = false
                                     if (stage == SyncStage.MANUAL_ASSIST) {
                                         autoSyncEnabled = true
+                                        portalAutoHopCount = 0
+                                        gatewayPostAuthHopCount = 0
+                                        totalAutoRedirects = 0
+                                        sessionProbeRetryCount = 0
+                                        postAuthAdminReloadCount = 0
                                         locateScheduleAttempts = 0
                                         directScheduleNavAttempted = false
                                         clickedPrintOnSchedulePage = false
                                         exportOriginUrl = null
                                         printSubpageExportAttempted = false
                                         exportDownloadPending = false
+                                        downloadInFlight = false
                                         webViewRef?.let { wv ->
                                             if (JwxtOnlineImportConfig.extractDisplayHost(wv.url) == "tls.ccsut.cn") {
-                                                probeJwxtSession(wv)
+                                                probeJwxtSession(wv, reasonTag = "manual-resume")
                                             } else {
                                                 stage = SyncStage.CHECKING_SESSION
                                                 wv.loadUrl(JwxtOnlineImportConfig.JWXT_ADMIN_URL)
@@ -850,11 +955,26 @@ fun JwxtSyncScreen(
                         viewModel = viewModel,
                         popupWebViews = popupWebViews,
                         onUrlChanged = { url, back ->
+                            val previousCategory = JwxtSyncStateMachine.classifyUrl(currentUrl)
                             currentUrl = url
                             canGoBack = back
                             val cat = JwxtSyncStateMachine.classifyUrl(url)
-                            if (cat == JwxtPageCategory.AUTH_LOGIN || cat == JwxtPageCategory.GATEWAY) {
+
+                            // Any main-frame transition invalidates in-flight probe/post-auth timers cleanly
+                            cancelPendingPostAuthTimers()
+                            if (previousCategory == JwxtPageCategory.AUTH_LOGIN && cat != JwxtPageCategory.AUTH_LOGIN) {
+                                flushCookiesQuietly()
+                                viewModel.logUrlDiag("AUTH", "离开统一身份认证页，已刷新 WebView Cookie", url)
+                            }
+
+                            if (cat == JwxtPageCategory.AUTH_LOGIN) {
+                                hasVisitedAuthLogin = true
                                 sessionVerified = false
+                                activeProbeToken += 1
+                                sessionProbeRetryCount = 0
+                                postAuthAdminReloadCount = 0
+                                portalAutoHopCount = 0
+                                gatewayPostAuthHopCount = 0
                                 locateScheduleAttempts = 0
                                 directScheduleNavAttempted = false
                                 clickedPrintOnSchedulePage = false
@@ -862,9 +982,22 @@ fun JwxtSyncScreen(
                                 printSubpageExportAttempted = false
                                 exportDownloadPending = false
                                 nextRunId()
-                                if (cat == JwxtPageCategory.AUTH_LOGIN && autoSyncEnabled) {
+                                if (autoSyncEnabled) {
                                     stage = SyncStage.AWAITING_USER_AUTH
                                 }
+                            } else if (cat == JwxtPageCategory.GATEWAY) {
+                                sessionVerified = false
+                                activeProbeToken += 1
+                                locateScheduleAttempts = 0
+                                directScheduleNavAttempted = false
+                                clickedPrintOnSchedulePage = false
+                                exportOriginUrl = null
+                                printSubpageExportAttempted = false
+                                exportDownloadPending = false
+                                nextRunId()
+                            } else if (!sessionVerified) {
+                                // Main-frame redirect inside tls.ccsut.cn / ehall.ccsut.cn invalidates prior probe token
+                                activeProbeToken += 1
                             }
                         },
                         onProgress = { p -> pageProgress = p },
@@ -880,40 +1013,92 @@ fun JwxtSyncScreen(
                                 "PAGE",
                                 "onPageFinished",
                                 url,
-                                "stage=$stage auto=$autoSyncEnabled verified=$sessionVerified"
+                                "stage=$stage auto=$autoSyncEnabled verified=$sessionVerified postAuth=$hasVisitedAuthLogin retry=$sessionProbeRetryCount"
                             )
                             if (!autoSyncEnabled) return@buildSyncWebView
 
                             when (category) {
                                 JwxtPageCategory.AUTH_LOGIN -> {
                                     // User must authenticate normally (password/captcha/slider); NEVER inject scripts here
-                                    sessionProbeInFlight = false
+                                    hasVisitedAuthLogin = true
+                                    activeProbeToken += 1
+                                    cancelPendingPostAuthTimers()
                                     sessionVerified = false
                                     exportDownloadPending = false
                                     nextRunId()
                                     stage = SyncStage.AWAITING_USER_AUTH
                                 }
                                 JwxtPageCategory.GATEWAY -> {
-                                    // Sangfor aTrust gateway may show verification or auto-redirect; keep WebView visible
                                     sessionVerified = false
-                                    stage = SyncStage.AWAITING_USER_AUTH
-                                }
-                                JwxtPageCategory.PORTAL_HOME -> {
-                                    // Authenticated fusion portal reached -> automatically jump to JWXT (guarded against loops)
-                                    if (portalAutoHopCount < 2) {
-                                        portalAutoHopCount++
+                                    flushCookiesQuietly()
+                                    // If user ALREADY completed auth and gateway lands on post-auth portal without redirecting to JWXT,
+                                    // wait briefly (1.5s) for natural redirect; if still parked here, advance automatically to JWXT once.
+                                    if (hasVisitedAuthLogin &&
+                                        JwxtSyncStateMachine.isGatewayPostAuthLandingUrl(url) &&
+                                        gatewayPostAuthHopCount < JwxtSyncStateMachine.MAX_GATEWAY_POST_AUTH_HOPS &&
+                                        totalAutoRedirects < JwxtSyncStateMachine.MAX_AUTO_REDIRECT_BUDGET
+                                    ) {
                                         stage = SyncStage.VERIFYING_JWXT_SESSION
-                                        viewModel.logDiag("NAV", "融合门户已加载，自动跳转教务系统 (#$portalAutoHopCount)")
-                                        wv.loadUrl(JwxtOnlineImportConfig.JWXT_ADMIN_URL)
+                                        viewModel.logUrlDiag("NAV", "认证后抵达网关页，等待自动重定向或自动前往教务入口", url)
+                                        scheduleManagedTimer(1_500L) {
+                                            val activeWv = webViewRef ?: return@scheduleManagedTimer
+                                            val nowUrl = activeWv.url ?: currentUrl
+                                            if (autoSyncEnabled &&
+                                                !sessionVerified &&
+                                                JwxtSyncStateMachine.isGatewayPostAuthLandingUrl(nowUrl) &&
+                                                gatewayPostAuthHopCount < JwxtSyncStateMachine.MAX_GATEWAY_POST_AUTH_HOPS &&
+                                                totalAutoRedirects < JwxtSyncStateMachine.MAX_AUTO_REDIRECT_BUDGET
+                                            ) {
+                                                gatewayPostAuthHopCount += 1
+                                                totalAutoRedirects += 1
+                                                flushCookiesQuietly()
+                                                viewModel.logDiag(
+                                                    "NAV",
+                                                    "网关页未自动跳转，主动导航至教务入口 (#$gatewayPostAuthHopCount, totalRedir=$totalAutoRedirects)"
+                                                )
+                                                activeWv.loadUrl(JwxtOnlineImportConfig.JWXT_ADMIN_URL)
+                                            }
+                                        }
                                     } else {
-                                        viewModel.logDiag("NAV", "门户自动跳转次数达上限，保留页面供用户操作")
+                                        // Pre-login gateway or active verification step: keep WebView fully visible
                                         stage = SyncStage.AWAITING_USER_AUTH
                                     }
                                 }
+                                JwxtPageCategory.PORTAL_HOME -> {
+                                    flushCookiesQuietly()
+                                    // Authenticated fusion portal reached -> brief settle (500ms) then jump to JWXT (bounded against loops)
+                                    if (portalAutoHopCount < JwxtSyncStateMachine.MAX_PORTAL_AUTO_HOPS &&
+                                        totalAutoRedirects < JwxtSyncStateMachine.MAX_AUTO_REDIRECT_BUDGET
+                                    ) {
+                                        stage = SyncStage.VERIFYING_JWXT_SESSION
+                                        scheduleManagedTimer(500L) {
+                                            val activeWv = webViewRef ?: return@scheduleManagedTimer
+                                            if (autoSyncEnabled &&
+                                                !sessionVerified &&
+                                                JwxtSyncStateMachine.classifyUrl(activeWv.url ?: currentUrl) == JwxtPageCategory.PORTAL_HOME
+                                            ) {
+                                                portalAutoHopCount += 1
+                                                totalAutoRedirects += 1
+                                                flushCookiesQuietly()
+                                                viewModel.logDiag(
+                                                    "NAV",
+                                                    "融合门户已加载，自动跳转教务系统 (#$portalAutoHopCount, totalRedir=$totalAutoRedirects)"
+                                                )
+                                                activeWv.loadUrl(JwxtOnlineImportConfig.JWXT_ADMIN_URL)
+                                            }
+                                        }
+                                    } else {
+                                        enterManualAssist(
+                                            reasonLog = "门户自动跳转次数达上限(portal=$portalAutoHopCount, total=$totalAutoRedirects)",
+                                            banner = "已到达学校门户，请手动点击进入「教务管理系统」并打开「我的课表」"
+                                        )
+                                    }
+                                }
                                 JwxtPageCategory.JWXT_HOME -> {
+                                    flushCookiesQuietly()
                                     if (!sessionVerified) {
                                         // NEVER assume authenticated solely because login page disappeared -> verify via getXlzc
-                                        probeJwxtSession(wv)
+                                        probeJwxtSession(wv, reasonTag = "jwxt-home-finish")
                                     } else if (stage !in setOf(
                                             SyncStage.WAITING_SCHEDULE_READY,
                                             SyncStage.EXPORTING_EXCEL,
@@ -924,11 +1109,12 @@ fun JwxtSyncScreen(
                                     }
                                 }
                                 JwxtPageCategory.JWXT_MODULE_SHELL -> {
+                                    flushCookiesQuietly()
                                     val navigatedDuringExport = stage == SyncStage.EXPORTING_EXCEL &&
                                         !printSubpageExportAttempted &&
                                         (clickedPrintOnSchedulePage || !url.equals(exportOriginUrl, ignoreCase = true))
                                     if (!sessionVerified) {
-                                        probeJwxtSession(wv)
+                                        probeJwxtSession(wv, reasonTag = "module-shell-finish")
                                     } else if (navigatedDuringExport) {
                                         printSubpageExportAttempted = true
                                         viewModel.logUrlDiag("EXPORT", "打印跳转至模块页完成，重新注入 Stage2 Excel 导出检测", url)
@@ -945,11 +1131,12 @@ fun JwxtSyncScreen(
                                     }
                                 }
                                 JwxtPageCategory.JWXT_SCHEDULE_PAGE -> {
+                                    flushCookiesQuietly()
                                     val navigatedDuringExport = stage == SyncStage.EXPORTING_EXCEL &&
                                         !printSubpageExportAttempted &&
                                         (JwxtSyncStateMachine.isPrintSubpageUrl(url) || clickedPrintOnSchedulePage || !url.equals(exportOriginUrl, ignoreCase = true))
                                     if (!sessionVerified) {
-                                        probeJwxtSession(wv)
+                                        probeJwxtSession(wv, reasonTag = "schedule-page-finish")
                                     } else if (navigatedDuringExport) {
                                         printSubpageExportAttempted = true
                                         viewModel.logUrlDiag("EXPORT", "打印跳转至课表/打印子页完成，重新注入 Stage2 Excel 导出检测", url)
@@ -965,6 +1152,7 @@ fun JwxtSyncScreen(
                                     }
                                 }
                                 JwxtPageCategory.JWXT_APP -> {
+                                    flushCookiesQuietly()
                                     val navigatedDuringExport = stage == SyncStage.EXPORTING_EXCEL &&
                                         !printSubpageExportAttempted &&
                                         (JwxtSyncStateMachine.isPrintSubpageUrl(url) || clickedPrintOnSchedulePage || !url.equals(exportOriginUrl, ignoreCase = true))
@@ -972,8 +1160,22 @@ fun JwxtSyncScreen(
                                         printSubpageExportAttempted = true
                                         viewModel.logUrlDiag("EXPORT", "打印跳转至子页完成，重新注入 Stage2 Excel 导出检测", url)
                                         startPrintAndExport(wv, printSubpageOnly = true)
-                                    } else if (!sessionVerified && !url.contains("caslogin", ignoreCase = true)) {
-                                        probeJwxtSession(wv)
+                                    } else if (!sessionVerified) {
+                                        if (JwxtSyncStateMachine.isCasHandoffUrl(url)) {
+                                            // Wait briefly for CAS ticket/caslogin page to finish its own redirect; if still parked, probe session!
+                                            stage = SyncStage.VERIFYING_JWXT_SESSION
+                                            viewModel.logUrlDiag("AUTH", "检测到教务 CAS 会话交接页，等待会话落定后自动核验", url)
+                                            scheduleManagedTimer(1_000L) {
+                                                val activeWv = webViewRef ?: return@scheduleManagedTimer
+                                                if (autoSyncEnabled && !sessionVerified &&
+                                                    JwxtOnlineImportConfig.extractDisplayHost(activeWv.url) == "tls.ccsut.cn"
+                                                ) {
+                                                    probeJwxtSession(activeWv, reasonTag = "cas-handoff-settle")
+                                                }
+                                            }
+                                        } else {
+                                            probeJwxtSession(wv, reasonTag = "jwxt-app-finish")
+                                        }
                                     }
                                 }
                                 JwxtPageCategory.OTHER -> Unit
@@ -1003,12 +1205,22 @@ fun JwxtSyncScreen(
                             statusBanner = "个人课表快捷入口暂不可用，已自动返回教务入口"
                             wv.loadUrl(fallbackUrl)
                         },
-                        onSessionProbeResult = { httpCode, retZero ->
-                            sessionProbeInFlight = false
-                            viewModel.logDiag("AUTH", "getXlzc 核验结果: http=$httpCode retZero=$retZero")
+                        onSessionProbeResult = { probeToken, httpCode, retZero ->
+                            if (probeToken != activeProbeToken) {
+                                viewModel.logDiag("AUTH", "忽略过期会话核验回调 (token=$probeToken, active=$activeProbeToken)")
+                                return@buildSyncWebView
+                            }
+                            cancelPendingPostAuthTimers()
+                            viewModel.logDiag(
+                                "AUTH",
+                                "getXlzc 核验结果: token=$probeToken http=$httpCode retZero=$retZero postAuth=$hasVisitedAuthLogin retry=$sessionProbeRetryCount"
+                            )
                             val wv = webViewRef ?: return@buildSyncWebView
                             if (retZero) {
+                                flushCookiesQuietly()
                                 sessionVerified = true
+                                sessionProbeRetryCount = 0
+                                postAuthAdminReloadCount = 0
                                 locateScheduleAttempts = 0
                                 directScheduleNavAttempted = false
                                 clickedPrintOnSchedulePage = false
@@ -1032,10 +1244,52 @@ fun JwxtSyncScreen(
                                 }
                             } else {
                                 sessionVerified = false
-                                if (stage == SyncStage.CHECKING_SESSION || stage == SyncStage.VERIFYING_JWXT_SESSION) {
-                                    stage = SyncStage.AWAITING_USER_AUTH
-                                    viewModel.logDiag("AUTH", "教务会话未建立，跳转官方融合门户进行身份认证")
-                                    wv.loadUrl(JwxtOnlineImportConfig.PORTAL_URL)
+                                val decision = JwxtSyncStateMachine.evaluatePostAuthProbeFailure(
+                                    hasVisitedAuthLogin = hasVisitedAuthLogin,
+                                    httpCode = httpCode,
+                                    retryCount = sessionProbeRetryCount,
+                                    postAuthAdminReloadCount = postAuthAdminReloadCount,
+                                    totalAutoRedirects = totalAutoRedirects,
+                                    currentUrl = wv.url ?: currentUrl
+                                )
+                                viewModel.logDiag("AUTH", "会话核验未通过决策: action=${decision.action} | ${decision.reason}")
+                                when (decision.action) {
+                                    PostAuthProbeAction.RETRY_PROBE -> {
+                                        sessionProbeRetryCount += 1
+                                        stage = SyncStage.VERIFYING_JWXT_SESSION
+                                        scheduleManagedTimer(decision.delayMs) {
+                                            val activeWv = webViewRef ?: return@scheduleManagedTimer
+                                            if (autoSyncEnabled && !sessionVerified &&
+                                                JwxtOnlineImportConfig.extractDisplayHost(activeWv.url) == "tls.ccsut.cn"
+                                            ) {
+                                                probeJwxtSession(activeWv, reasonTag = "post-auth-retry-$sessionProbeRetryCount")
+                                            }
+                                        }
+                                    }
+                                    PostAuthProbeAction.RELOAD_JWXT_ADMIN -> {
+                                        postAuthAdminReloadCount += 1
+                                        totalAutoRedirects += 1
+                                        sessionProbeRetryCount += 1
+                                        stage = SyncStage.VERIFYING_JWXT_SESSION
+                                        flushCookiesQuietly()
+                                        scheduleManagedTimer(decision.delayMs) {
+                                            val activeWv = webViewRef ?: return@scheduleManagedTimer
+                                            if (autoSyncEnabled && !sessionVerified) {
+                                                activeWv.loadUrl(JwxtOnlineImportConfig.JWXT_ADMIN_URL)
+                                            }
+                                        }
+                                    }
+                                    PostAuthProbeAction.REDIRECT_TO_PORTAL_AUTH -> {
+                                        totalAutoRedirects += 1
+                                        stage = SyncStage.AWAITING_USER_AUTH
+                                        wv.loadUrl(JwxtOnlineImportConfig.PORTAL_URL)
+                                    }
+                                    PostAuthProbeAction.FALLBACK_MANUAL_ASSIST -> {
+                                        enterManualAssist(
+                                            reasonLog = decision.reason,
+                                            banner = "登录后教务会话暂未就绪，已保留登录状态并切换手动辅助模式，您可直接点击「教务系统」或改用本地 Excel 导入"
+                                        )
+                                    }
                                 }
                             }
                         },
@@ -1171,9 +1425,25 @@ fun JwxtSyncScreen(
                                 }
                             }
                         },
-                        onDownloadIntercepted = {
-                            cancelInPageAutomation(webViewRef)
-                            stage = SyncStage.PARSING
+                        onDownloadIntercepted = { fingerprint ->
+                            val nowMs = System.currentTimeMillis()
+                            val accept = JwxtSyncStateMachine.shouldAcceptDownloadTrigger(
+                                downloadOrParseInFlight = downloadInFlight || state.isParsing,
+                                lastAcceptedAtMs = lastDownloadAcceptedAtMs,
+                                nowMs = nowMs,
+                                lastFingerprint = lastDownloadFingerprint,
+                                currentFingerprint = fingerprint
+                            )
+                            if (accept) {
+                                downloadInFlight = true
+                                lastDownloadAcceptedAtMs = nowMs
+                                lastDownloadFingerprint = fingerprint
+                                cancelInPageAutomation(webViewRef)
+                                stage = SyncStage.PARSING
+                            } else {
+                                viewModel.logDiag("GUARD", "检测到重复下载触发，已自动忽略 ($fingerprint)")
+                            }
+                            accept
                         },
                         onSameOriginBinaryExport = { dataUrl, fileName, originTag ->
                             cancelInPageAutomation(webViewRef)
@@ -1186,6 +1456,7 @@ fun JwxtSyncScreen(
                             )
                         },
                         onSameOriginBinaryError = { reason, fallbackHint ->
+                            downloadInFlight = false
                             viewModel.logDiag("DOWNLOAD", "同源二进制导出失败: $reason ($fallbackHint)")
                             enterManualAssist(
                                 reasonLog = "同源二进制导出失败 ($reason/$fallbackHint)",
@@ -1497,11 +1768,11 @@ private fun buildSyncWebView(
     onPageFinished: (wv: WebView, url: String) -> Unit,
     onPopupPrintPageFinished: (popupWv: WebView, url: String) -> Unit,
     onShortcutErrorFallback: (wv: WebView, fallbackUrl: String) -> Unit,
-    onSessionProbeResult: (httpStatus: Int, retZero: Boolean) -> Unit,
+    onSessionProbeResult: (probeToken: Int, httpStatus: Int, retZero: Boolean) -> Unit,
     onScheduleLocated: (runId: Int, outcome: String, diag: String) -> Unit,
     onScheduleReady: (runId: Int, ready: Boolean, diag: String) -> Unit,
     onExportStep: (runId: Int, step: String, diag: String) -> Unit,
-    onDownloadIntercepted: () -> Unit,
+    onDownloadIntercepted: (fingerprint: String) -> Boolean,
     onSameOriginBinaryExport: (dataUrl: String, fileName: String, originTag: String) -> Unit,
     onSameOriginBinaryError: (reason: String, fallbackHint: String) -> Unit,
     onHttpDownloadFallback: (url: String, userAgent: String?, disposition: String?, mimeType: String?) -> Unit,
@@ -1571,12 +1842,15 @@ private fun buildSyncWebView(
         contentLength: Long,
         originTag: String
     ) {
-        onDownloadIntercepted()
         val safeName = JwxtOnlineImportConfig.extractFileNameFromDisposition(
             contentDisposition = contentDisposition,
             fallbackUrl = url,
             mimeType = mimetype
         )
+        val fingerprint = "${JwxtOnlineImportConfig.sanitizeUrlForDisplay(url)}|$safeName|$contentLength"
+        if (!onDownloadIntercepted(fingerprint)) {
+            return
+        }
         viewModel.logUrlDiag(
             "DOWNLOAD",
             "DownloadListener 触发 ($originTag)",

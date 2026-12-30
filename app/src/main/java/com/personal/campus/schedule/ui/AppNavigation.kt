@@ -33,8 +33,11 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.personal.campus.schedule.ScheduleApplication
 import com.personal.campus.schedule.ui.components.InteractiveLiquidGlassNavBar
 import com.personal.campus.schedule.ui.components.LiquidGlassBackdrop
 import com.personal.campus.schedule.ui.components.LiquidNavItem
@@ -50,6 +53,7 @@ import com.personal.campus.schedule.ui.theme.LocalLiquidGlassColors
 import com.personal.campus.schedule.ui.theme.LocalLiquidGlassConfig
 import com.personal.campus.schedule.ui.today.TodayScreen
 import com.personal.campus.schedule.ui.today.TodayViewModel
+import com.personal.campus.schedule.ui.update.AppUpdateDialog
 import com.personal.campus.schedule.widget.WidgetUpdateHelper
 
 enum class MainTab(
@@ -69,8 +73,13 @@ val FLOATING_NAV_CLEARANCE = 90.dp
 fun CampusScheduleApp(
     launchTabRequest: String? = null,
     launchSessionId: Long? = null,
+    launchOpenUpdateDialog: Boolean = false,
     onConsumeLaunchRequest: () -> Unit = {}
 ) {
+    val app = LocalContext.current.applicationContext as ScheduleApplication
+    val updateManager = app.updateManager
+    val updateState by updateManager.uiState.collectAsStateWithLifecycle()
+
     var currentTab by rememberSaveable { mutableStateOf(MainTab.WEEK) }
     var showImportScreen by rememberSaveable { mutableStateOf(false) }
     var showJwxtWebBrowser by rememberSaveable { mutableStateOf(false) }
@@ -82,8 +91,8 @@ fun CampusScheduleApp(
     val importViewModel: ImportViewModel = viewModel()
     val settingsViewModel: SettingsViewModel = viewModel()
 
-    LaunchedEffect(launchTabRequest, launchSessionId) {
-        if (launchTabRequest != null || launchSessionId != null) {
+    LaunchedEffect(launchTabRequest, launchSessionId, launchOpenUpdateDialog) {
+        if (launchTabRequest != null || launchSessionId != null || launchOpenUpdateDialog) {
             when (launchTabRequest) {
                 WidgetUpdateHelper.TAB_TODAY -> currentTab = MainTab.TODAY
                 WidgetUpdateHelper.TAB_WEEK -> currentTab = MainTab.WEEK
@@ -92,6 +101,9 @@ fun CampusScheduleApp(
                 weekViewModel.backToCurrentWeek()
                 currentTab = MainTab.WEEK
                 highlightSessionId = launchSessionId
+            }
+            if (launchOpenUpdateDialog) {
+                updateManager.openDialogIfAvailableOrCheck()
             }
             onConsumeLaunchRequest()
         }
@@ -237,5 +249,22 @@ fun CampusScheduleApp(
                 .navigationBarsPadding()
                 .padding(horizontal = 24.dp, vertical = 10.dp)
         )
+
+        // Liquid Glass Update Dialog (triggered by startup auto-check, banner tap, or manual Settings check)
+        val pendingRelease = updateState.availableRelease
+        if (updateState.showDialog && pendingRelease != null) {
+            AppUpdateDialog(
+                state = updateState,
+                release = pendingRelease,
+                onStartDownload = { updateManager.startDownloadAndVerify(pendingRelease, userInitiated = true) },
+                onCancelDownload = { updateManager.cancelDownload() },
+                onLaunchInstall = { ctx -> updateManager.launchVerifiedInstaller(ctx) },
+                onOpenUnknownSourcesSettings = { ctx ->
+                    runCatching { ctx.startActivity(updateManager.buildUnknownSourcesSettingsIntent()) }
+                },
+                onLater = { updateManager.dismissDialogForLater() },
+                onSkipVersion = { updateManager.skipCurrentRelease() }
+            )
+        }
     }
 }

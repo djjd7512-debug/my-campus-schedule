@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.personal.campus.schedule.domain.model.GlassEffectMode
@@ -43,7 +44,17 @@ data class UserSettings(
     val festivalDecorationEnabled: Boolean = true,
     val quietHoursEnabled: Boolean = false,
     val quietStartMinuteOfDay: Int = 23 * 60, // 23:00
-    val quietEndMinuteOfDay: Int = 7 * 60     // 07:00
+    val quietEndMinuteOfDay: Int = 7 * 60,    // 07:00
+    // V1.2.1 Heads-up banner notification controls (independent banner / sound / vibration)
+    val notificationBannerEnabled: Boolean = true,
+    val notificationSoundEnabled: Boolean = true,
+    val notificationVibrationEnabled: Boolean = true,
+    // V1.2.1 GitHub Releases online update preferences
+    val autoCheckUpdatesEnabled: Boolean = true,
+    val wifiOnlyAutoDownload: Boolean = true,
+    val skippedUpdateTag: String = "",
+    val lastUpdateCheckEpochMs: Long = 0L,
+    val lastNotifiedUpdateTag: String = ""
 ) {
     fun formatMinuteOfDay(minutes: Int): String {
         val clamped = minutes.coerceIn(0, 23 * 60 + 59)
@@ -83,6 +94,16 @@ class AppPreferences(private val context: Context) {
         val QUIET_HOURS_ENABLED = booleanPreferencesKey("quiet_hours_enabled")
         val QUIET_START_MIN = intPreferencesKey("quiet_start_minute")
         val QUIET_END_MIN = intPreferencesKey("quiet_end_minute")
+
+        val NOTIFICATION_BANNER_ENABLED = booleanPreferencesKey("notification_banner_enabled")
+        val NOTIFICATION_SOUND_ENABLED = booleanPreferencesKey("notification_sound_enabled")
+        val NOTIFICATION_VIBRATION_ENABLED = booleanPreferencesKey("notification_vibration_enabled")
+
+        val AUTO_CHECK_UPDATES_ENABLED = booleanPreferencesKey("auto_check_updates_enabled")
+        val WIFI_ONLY_AUTO_DOWNLOAD = booleanPreferencesKey("wifi_only_auto_download")
+        val SKIPPED_UPDATE_TAG = stringPreferencesKey("skipped_update_tag")
+        val LAST_UPDATE_CHECK_EPOCH_MS = longPreferencesKey("last_update_check_epoch_ms")
+        val LAST_NOTIFIED_UPDATE_TAG = stringPreferencesKey("last_notified_update_tag")
     }
 
     val settingsFlow: Flow<UserSettings> = context.scheduleDataStore.data.map { prefs ->
@@ -118,7 +139,15 @@ class AppPreferences(private val context: Context) {
             festivalDecorationEnabled = prefs[Keys.FESTIVAL_DECORATION_ENABLED] ?: true,
             quietHoursEnabled = prefs[Keys.QUIET_HOURS_ENABLED] ?: false,
             quietStartMinuteOfDay = prefs[Keys.QUIET_START_MIN] ?: (23 * 60),
-            quietEndMinuteOfDay = prefs[Keys.QUIET_END_MIN] ?: (7 * 60)
+            quietEndMinuteOfDay = prefs[Keys.QUIET_END_MIN] ?: (7 * 60),
+            notificationBannerEnabled = prefs[Keys.NOTIFICATION_BANNER_ENABLED] ?: true,
+            notificationSoundEnabled = prefs[Keys.NOTIFICATION_SOUND_ENABLED] ?: true,
+            notificationVibrationEnabled = prefs[Keys.NOTIFICATION_VIBRATION_ENABLED] ?: true,
+            autoCheckUpdatesEnabled = prefs[Keys.AUTO_CHECK_UPDATES_ENABLED] ?: true,
+            wifiOnlyAutoDownload = prefs[Keys.WIFI_ONLY_AUTO_DOWNLOAD] ?: true,
+            skippedUpdateTag = prefs[Keys.SKIPPED_UPDATE_TAG].orEmpty(),
+            lastUpdateCheckEpochMs = prefs[Keys.LAST_UPDATE_CHECK_EPOCH_MS] ?: 0L,
+            lastNotifiedUpdateTag = prefs[Keys.LAST_NOTIFIED_UPDATE_TAG].orEmpty()
         )
     }
 
@@ -219,5 +248,37 @@ class AppPreferences(private val context: Context) {
             it[Keys.QUIET_START_MIN] = startMinute.coerceIn(0, 23 * 60 + 59)
             it[Keys.QUIET_END_MIN] = endMinute.coerceIn(0, 23 * 60 + 59)
         }
+    }
+
+    suspend fun setNotificationBannerEnabled(enabled: Boolean) {
+        context.scheduleDataStore.edit { it[Keys.NOTIFICATION_BANNER_ENABLED] = enabled }
+    }
+
+    suspend fun setNotificationSoundEnabled(enabled: Boolean) {
+        context.scheduleDataStore.edit { it[Keys.NOTIFICATION_SOUND_ENABLED] = enabled }
+    }
+
+    suspend fun setNotificationVibrationEnabled(enabled: Boolean) {
+        context.scheduleDataStore.edit { it[Keys.NOTIFICATION_VIBRATION_ENABLED] = enabled }
+    }
+
+    suspend fun setAutoCheckUpdatesEnabled(enabled: Boolean) {
+        context.scheduleDataStore.edit { it[Keys.AUTO_CHECK_UPDATES_ENABLED] = enabled }
+    }
+
+    suspend fun setWifiOnlyAutoDownload(enabled: Boolean) {
+        context.scheduleDataStore.edit { it[Keys.WIFI_ONLY_AUTO_DOWNLOAD] = enabled }
+    }
+
+    suspend fun setSkippedUpdateTag(tag: String) {
+        context.scheduleDataStore.edit { it[Keys.SKIPPED_UPDATE_TAG] = tag.trim() }
+    }
+
+    suspend fun setLastUpdateCheckEpochMs(epochMs: Long) {
+        context.scheduleDataStore.edit { it[Keys.LAST_UPDATE_CHECK_EPOCH_MS] = epochMs }
+    }
+
+    suspend fun setLastNotifiedUpdateTag(tag: String) {
+        context.scheduleDataStore.edit { it[Keys.LAST_NOTIFIED_UPDATE_TAG] = tag.trim() }
     }
 }

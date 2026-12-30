@@ -43,6 +43,8 @@ import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.Icon
@@ -72,6 +74,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.personal.campus.schedule.BuildConfig
 import com.personal.campus.schedule.data.local.entity.TimeSlotEntity
+import com.personal.campus.schedule.data.update.UpdatePhase
 import com.personal.campus.schedule.domain.model.GlassEffectMode
 import com.personal.campus.schedule.domain.model.ThemeMode
 import com.personal.campus.schedule.ui.FLOATING_NAV_CLEARANCE
@@ -565,6 +568,57 @@ fun SettingsScreen(
 
                     LiquidGlassDivider(modifier = Modifier.padding(vertical = 10.dp))
 
+                    Text("横幅、声音与振动", style = MaterialTheme.typography.labelLarge, color = glassColors.textPrimary)
+                    Spacer(modifier = Modifier.height(6.dp))
+                    SettingsGlassSwitchRow(
+                        title = "顶部横幅弹出",
+                        subtitle = "类似微信消息样式在屏幕顶部弹出提醒（使用系统高优先级渠道，不申请悬浮窗权限）",
+                        checked = settings.notificationBannerEnabled,
+                        onCheckedChange = { viewModel.setNotificationBannerEnabled(it) }
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    SettingsGlassSwitchRow(
+                        title = "通知提示音",
+                        subtitle = "提醒到达时播放系统默认提示音",
+                        checked = settings.notificationSoundEnabled,
+                        onCheckedChange = { viewModel.setNotificationSoundEnabled(it) }
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    SettingsGlassSwitchRow(
+                        title = "通知振动",
+                        subtitle = "提醒到达时配合轻快双脉冲振动反馈",
+                        checked = settings.notificationVibrationEnabled,
+                        onCheckedChange = { viewModel.setNotificationVibrationEnabled(it) }
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "部分国产系统需在系统通知管理中开启「横幅/悬浮通知」",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = glassColors.textSecondary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        LiquidGlassChip(
+                            text = "通知渠道",
+                            leadingIcon = Icons.Rounded.Tune,
+                            onClick = {
+                                runCatching {
+                                    val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                                        putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                    }
+                                    context.startActivity(intent)
+                                }
+                            }
+                        )
+                    }
+
+                    LiquidGlassDivider(modifier = Modifier.padding(vertical = 10.dp))
+
                     SettingsGlassSwitchRow(
                         title = "勿扰时间段",
                         subtitle = if (settings.quietHoursEnabled) {
@@ -611,7 +665,7 @@ fun SettingsScreen(
 
                     Spacer(modifier = Modifier.height(12.dp))
                     LiquidGlassButton(
-                        text = "发送次日提醒预览通知",
+                        text = if (settings.notificationBannerEnabled) "发送顶部横幅测试通知" else "发送次日提醒预览通知",
                         icon = Icons.Rounded.NotificationsActive,
                         primary = false,
                         height = 42.dp,
@@ -677,7 +731,86 @@ fun SettingsScreen(
                 )
             }
 
-            // 6. About & Privacy
+            // 6. V1.2.1 GitHub Online Updates
+            val updateState = state.updateState
+            SettingsGlassGroup(title = "应用更新（GitHub Releases）") {
+                val availableRel = updateState.availableRelease
+                val updateStatusDesc = when {
+                    updateState.phase == UpdatePhase.CHECKING -> "正在连接 GitHub Releases 检查最新稳定版本…"
+                    availableRel != null && updateState.phase == UpdatePhase.READY_TO_INSTALL ->
+                        "新版 ${availableRel.tagName} 已下载并通过完整性与签名校验，等待确认安装"
+                    availableRel != null && updateState.phase == UpdatePhase.DOWNLOADING ->
+                        "正在下载新版 ${availableRel.tagName}（${(updateState.downloadProgress * 100).toInt()}%）"
+                    availableRel != null -> "发现新稳定版本 ${availableRel.tagName}（${availableRel.formattedSize}）"
+                    !updateState.errorMessage.isNullOrBlank() -> updateState.errorMessage
+                    !updateState.statusMessage.isNullOrBlank() -> updateState.statusMessage
+                    else -> "当前版本 v${BuildConfig.VERSION_NAME} · 公开源无 Token 校验"
+                }
+                Text(
+                    text = updateStatusDesc,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (availableRel != null) glassColors.accent else glassColors.textSecondary
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                LiquidGlassButton(
+                    text = when {
+                        updateState.phase == UpdatePhase.CHECKING -> "正在检查更新…"
+                        availableRel != null -> "查看并更新至 ${availableRel.tagName}"
+                        else -> "检查更新"
+                    },
+                    icon = Icons.Rounded.SystemUpdate,
+                    primary = availableRel != null,
+                    enabled = updateState.phase != UpdatePhase.CHECKING,
+                    height = 42.dp,
+                    onClick = {
+                        if (availableRel != null) {
+                            viewModel.checkForUpdatesNow()
+                        } else {
+                            viewModel.forceCheckForUpdatesNow()
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                LiquidGlassDivider(modifier = Modifier.padding(vertical = 10.dp))
+
+                SettingsGlassSwitchRow(
+                    title = "自动检查更新",
+                    subtitle = "启动时检查一次，并在后台每 6 小时静默检查最新稳定版",
+                    checked = settings.autoCheckUpdatesEnabled,
+                    onCheckedChange = { viewModel.setAutoCheckUpdatesEnabled(it) }
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                SettingsGlassSwitchRow(
+                    title = "仅在 Wi-Fi 下自动下载",
+                    subtitle = "发现新版时在 Wi-Fi 下后台预下载并校验，安装始终需您确认",
+                    checked = settings.wifiOnlyAutoDownload,
+                    onCheckedChange = { viewModel.setWifiOnlyAutoDownload(it) }
+                )
+                if (settings.skippedUpdateTag.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "已跳过提示的版本：${settings.skippedUpdateTag}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = glassColors.textSecondary
+                        )
+                        LiquidGlassChip(
+                            text = "恢复提醒",
+                            onClick = {
+                                viewModel.clearSkippedUpdateTag()
+                                feedbackBanner = "已重置跳过版本记录"
+                            }
+                        )
+                    }
+                }
+            }
+
+            // 7. About & Privacy
             SettingsGlassGroup(title = "关于与隐私") {
                 SettingsGlassInfoRow("应用名称", "我的课表")
                 LiquidGlassDivider(modifier = Modifier.padding(vertical = 6.dp))

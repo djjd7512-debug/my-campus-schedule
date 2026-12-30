@@ -25,6 +25,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class ImportUiState(
     val isParsing: Boolean = false,
@@ -46,6 +47,8 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
     private val repository = app.repository
 
     val diagnosticLog = SyncDiagnosticLog()
+    private val onlineImportInFlight = AtomicBoolean(false)
+    private val commitInFlight = AtomicBoolean(false)
 
     private val _uiState = MutableStateFlow(ImportUiState())
     val uiState: StateFlow<ImportUiState> = _uiState.asStateFlow()
@@ -69,6 +72,7 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun startNewSyncDiagnostics() {
+        onlineImportInFlight.set(false)
         diagnosticLog.clear()
         diagnosticLog.record("SYNC", "开始新的教务在线同步诊断会话")
         _uiState.update {
@@ -143,6 +147,10 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
         mimeType: String?,
         allowAutoCommit: Boolean
     ) {
+        if (!onlineImportInFlight.compareAndSet(false, true)) {
+            diagnosticLog.record("GUARD", "检测到重复的 HTTP 下载导入请求，已自动忽略")
+            return
+        }
         viewModelScope.launch {
             _uiState.update {
                 it.copy(
@@ -186,6 +194,8 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
                         errorMessage = "下载或解析失败（现有课表未受影响）：${t.message ?: "未知错误"}"
                     )
                 }
+            } finally {
+                onlineImportInFlight.set(false)
             }
         }
     }
@@ -195,6 +205,10 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
         suggestedFileName: String,
         allowAutoCommit: Boolean
     ) {
+        if (!onlineImportInFlight.compareAndSet(false, true)) {
+            diagnosticLog.record("GUARD", "检测到重复的同源二进制导出请求，已自动忽略")
+            return
+        }
         viewModelScope.launch {
             _uiState.update {
                 it.copy(
@@ -234,6 +248,8 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
                         errorMessage = "导出文件解析失败（现有课表未受影响）：${t.message ?: "未知错误"}"
                     )
                 }
+            } finally {
+                onlineImportInFlight.set(false)
             }
         }
     }
@@ -244,6 +260,10 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
         kbJson: String,
         allowAutoCommit: Boolean
     ) {
+        if (!onlineImportInFlight.compareAndSet(false, true)) {
+            diagnosticLog.record("GUARD", "检测到重复的同源接口导入请求，已自动忽略")
+            return
+        }
         viewModelScope.launch {
             _uiState.update {
                 it.copy(
@@ -290,6 +310,8 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
                         errorMessage = "解析教务课表失败（现有课表未受影响）：${t.message ?: "未知错误"}"
                     )
                 }
+            } finally {
+                onlineImportInFlight.set(false)
             }
         }
     }
@@ -402,6 +424,7 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
     fun confirmImport(onSuccess: (summaryText: String) -> Unit = {}) {
         val currentPreview = _uiState.value.preview ?: return
         if (currentPreview.candidates.isEmpty()) return
+        if (!commitInFlight.compareAndSet(false, true)) return
 
         viewModelScope.launch {
             _uiState.update { it.copy(isCommitting = true, errorMessage = null) }
@@ -434,6 +457,8 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
                         errorMessage = "导入提交失败，现有课表未受影响：${t.message ?: "未知错误"}"
                     )
                 }
+            } finally {
+                commitInFlight.set(false)
             }
         }
     }

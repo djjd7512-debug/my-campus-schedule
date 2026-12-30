@@ -13,6 +13,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.personal.campus.schedule.data.preferences.UserSettings
+import com.personal.campus.schedule.reminder.ReminderNotificationHelper
 import com.personal.campus.schedule.ui.CampusScheduleApp
 import com.personal.campus.schedule.ui.theme.LocalIsDarkTheme
 import com.personal.campus.schedule.ui.theme.MyCampusScheduleTheme
@@ -22,6 +23,7 @@ class MainActivity : ComponentActivity() {
 
     private var pendingTab by mutableStateOf<String?>(null)
     private var pendingSessionId by mutableStateOf<Long?>(null)
+    private var pendingOpenUpdateDialog by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -54,13 +56,20 @@ class MainActivity : ComponentActivity() {
                 CampusScheduleApp(
                     launchTabRequest = pendingTab,
                     launchSessionId = pendingSessionId,
+                    launchOpenUpdateDialog = pendingOpenUpdateDialog,
                     onConsumeLaunchRequest = {
                         pendingTab = null
                         pendingSessionId = null
+                        pendingOpenUpdateDialog = false
                     }
                 )
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        (application as? ScheduleApplication)?.updateManager?.refreshInstallPermissionState()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -73,11 +82,15 @@ class MainActivity : ComponentActivity() {
         if (intent == null) return
         val tab = intent.getStringExtra(WidgetUpdateHelper.EXTRA_OPEN_TAB)
         val sessionId = intent.getLongExtra(WidgetUpdateHelper.EXTRA_COURSE_SESSION_ID, -1L)
+        val openUpdate = intent.getBooleanExtra(ReminderNotificationHelper.EXTRA_OPEN_UPDATE_DIALOG, false)
         if (tab != null) {
             pendingTab = tab
         }
         if (sessionId > 0L) {
             pendingSessionId = sessionId
+        }
+        if (openUpdate) {
+            pendingOpenUpdateDialog = true
         }
     }
 }

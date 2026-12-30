@@ -35,6 +35,7 @@ class ReminderReceiver : BroadcastReceiver() {
                     "android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" -> {
                         ReminderScheduler.rescheduleAllSuspend(app)
                         WidgetUpdateHelper.refreshAllWidgetsSuspend(app)
+                        app.updateManager.scheduleOrCancelPeriodicCheckAsync()
                     }
 
                     ReminderScheduler.ACTION_PRE_CLASS -> handlePreClass(app, intent)

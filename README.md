@@ -1,4 +1,4 @@
-# 我的课表（MyCampusSchedule V1.2 · 智慧日程与人文关怀）
+# 我的课表（MyCampusSchedule V1.2.1 · 智慧日程、横幅通知与在线更新）
 
 一款面向**长沙工业学院**学生的原生离线优先 Android 课表与校园生活助手应用，采用 **Kotlin + Jetpack Compose + 自研 Liquid Glass 设计系统 + Room + DataStore + CalendarContract + WorkManager** 独立构建。
 
@@ -14,7 +14,20 @@
 
 感谢原项目作者的开发工作，为本项目提供了宝贵的思路与参考。
 
-## 核心特性（V1.2）
+## 核心特性（V1.2.1）
+
+- **类微信系统顶部横幅通知（V1.2.1 新增）**：
+  - 覆盖课前提醒、明日上课、无课日、放假提醒、节日与节气祝福、个人日程、人文关怀及新版本发现通知；
+  - 采用版本化原生 `IMPORTANCE_HIGH` 通知渠道（`v2_*_b*_s*_v*`），升级时自动清理旧版本 `IMPORTANCE_DEFAULT` 渠道，无需申请任何悬浮窗权限（`SYSTEM_ALERT_WINDOW`）；
+  - 设置页提供独立的「顶部横幅弹出 / 通知提示音 / 通知振动」开关与顶部横幅测试入口，完整保留免打扰、去重与后台调度。
+- **GitHub Releases 客户端在线更新（V1.2.1 新增）**：
+  - 直连公开仓库 [djjd7512-debug/my-campus-schedule Releases](https://github.com/djjd7512-debug/my-campus-schedule/releases)，不内置任何 Token，网络异常不影响日常离线使用；
+  - 支持启动自动检查与后台每 6 小时周期检查（`WorkManager`），设置页支持「检查更新」「自动检查更新」「仅在 Wi-Fi 下自动下载」；
+  - 发现新稳定版时弹出顶部横幅通知与液态玻璃风格更新弹窗（展示版本号对比、更新日志、APK 大小与实时下载进度，支持立即更新 / 稍后更新 / 跳过此版本）；
+  - 下载后强制校验文件大小、ZIP/APK 结构、SHA-256 摘要、包名、版本号及数字签名一致性，并由系统安装器交由用户显式确认安装，确保覆盖升级后完整保留课表、Room 数据库、日历映射与用户设置。
+- **首次登录后自动同步稳定性加固（V1.2.1 P0 修复）**：
+  - 针对首次统一身份认证后可能停留在网关页或会话尚未落定导致的偶发同步中断，新增 Cookie 及时刷新、单调递增核验令牌 + 5 秒看门狗、受控阶梯重试与网关认证后自动接续跳转；
+  - 增加全局自动重定向预算与并发/窗口内重复下载及重复导入防护，保留合法登录态与手动辅助/本地 Excel 导入兜底。
 
 - **原创 Liquid Glass 液态玻璃视觉体系与弹性手势导航**：
   - 中性乳白（浅色）与深黑烟灰（深色）液态玻璃主题、12 套低饱和度玻璃态课程配色；
@@ -46,7 +59,8 @@
 - `READ_CALENDAR` / `WRITE_CALENDAR`：仅在用户开启「读取系统日历日程」或「将课程写入系统日历」时申请；
 - `POST_NOTIFICATIONS`（Android 13+）：仅在用户开启智能提醒或测试通知预览时申请；
 - `SCHEDULE_EXACT_ALARM`（可选）：未授权时自动降级为节能闹钟模式；
-- `RECEIVE_BOOT_COMPLETED`：用于系统重启后自动恢复提醒与桌面小组件刷新。
+- `RECEIVE_BOOT_COMPLETED`：用于系统重启后自动恢复提醒、更新检查周期任务与桌面小组件刷新；
+- `ACCESS_NETWORK_STATE` / `REQUEST_INSTALL_PACKAGES`：仅用于判断 Wi-Fi 环境与唤起系统安装器完成用户确认的应用内更新（绝不申请 `SYSTEM_ALERT_WINDOW` 悬浮窗权限）。
 - 所有课表、个人日程与人文关怀文案均在设备本地计算，不上传至任何第三方服务器，不接入广告、统计或外部 AI 服务。
 
 ## 目录结构
@@ -60,9 +74,10 @@ app/
         dao/          # ScheduleDao
         database/     # ScheduleDatabase（含 MIGRATION_1_2 非破坏性迁移）
       calendar/       # SystemCalendarManager & CourseCalendarSyncPlanner（CalendarContract 读写与映射去重）
-      importer/       # .xlsx / .xls 读取器与长沙工业学院课表解析器
-      preferences/    # DataStore 设置存储（主题、日历联动、智能提醒、文化日历与勿扰配置）
+      importer/       # .xlsx / .xls 读取器、长沙工业学院课表解析器与教务同步状态机/脚本
+      preferences/    # DataStore 设置存储（主题、日历联动、智能提醒、横幅控制与在线更新配置）
       repository/     # ScheduleRepository（事务写盘、非破坏性编辑、导入去重提交、日历映射维护）
+      update/         # GitHubReleaseParser / ApkVerifier / AppUpdateManager / UpdateCheckWorker
     domain/
       calendar/       # ChineseLunarCalendar（1900-2100 农历/闰月/二十四节气）& FestivalCatalog（节日目录与系统去重融合）
       care/           # CareMessageEngine（13 类场景多套本地原创人文关怀文案与庄重纪念日语气控制）
@@ -73,9 +88,9 @@ app/
       schedule/       # 周课表页与课程详情/周选择器
       today/          # 今日统一日程页（课程 + 个人日程 + 冲突检测 + 农历/节日/节气问候）
       editor/         # 课程新增/编辑表单
-      importer/       # SAF 文件选择与导入预览页
-      sync/           # 教务系统在线同步 WebView、自动导航/润乾导出脚本与脱敏诊断日志
-      settings/       # 学期/作息/系统日历/智能提醒/液态玻璃设置页
+      importer/       # SAF 文件选择、导入预览页与教务在线同步 WebView
+      settings/       # 学期/作息/系统日历/智能提醒/在线更新/液态玻璃设置页
+      update/         # Liquid Glass 在线更新弹窗（版本对比、日志、进度、校验与确认安装）
       components/     # 统一 Liquid Glass 玻璃容器、胶囊按钮、弹性拖动导航栏与弹窗
       theme/          # Liquid Glass 浅/深色配色、硬件模糊分级策略与低饱和度色板
     widget/           # 小/中尺寸桌面小组件与跨日刷新接收器

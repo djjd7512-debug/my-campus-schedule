@@ -57,6 +57,23 @@ data class SyncConfirmationDecision(
     val semesterChanged: Boolean = false
 )
 
+enum class PostAuthProbeAction {
+    /** Retry same-origin getXlzc probe after [delayMs] while session/cookies settle. */
+    RETRY_PROBE,
+    /** Reload official JWXT admin entry once to complete CAS/aTrust cookie handoff. */
+    RELOAD_JWXT_ADMIN,
+    /** Redirect to official portal for normal user authentication (cold/expired session). */
+    REDIRECT_TO_PORTAL_AUTH,
+    /** Bounded retries/hops exhausted: fall back safely to manual assist without clearing cookies. */
+    FALLBACK_MANUAL_ASSIST
+}
+
+data class PostAuthProbeDecision(
+    val action: PostAuthProbeAction,
+    val delayMs: Long = 0L,
+    val reason: String
+)
+
 /**
  * Pure-Kotlin state classification, official JWXT response parsers, and confirmation
  * policy for semi-automatic schedule sync. Zero Android runtime dependencies so every
@@ -68,6 +85,134 @@ object JwxtSyncStateMachine {
     const val JWXT_QUERY_KB_URL = "https://tls.ccsut.cn/admin/pkgl/xskb/queryKbForXsd"
     const val JWXT_ZCLIST_API_PREFIX = "https://tls.ccsut.cn/admin/api/getZclistByXnxq"
     const val JWXT_SCHEDULE_API_PREFIX = "https://tls.ccsut.cn/admin/pkgl/xskb/sdpkkbList"
+
+    // V1.2.1 P0: Bounded post-auth session establishment & redirect loop guards
+    const val MAX_SESSION_PROBE_RETRIES = 4
+    const val MAX_PORTAL_AUTO_HOPS = 2
+    const val MAX_GATEWAY_POST_AUTH_HOPS = 2
+    const val MAX_AUTO_REDIRECT_BUDGET = 6
+    const val PROBE_WATCHDOG_TIMEOUT_MS = 5_000L
+    const val DOWNLOAD_DEDUP_WINDOW_MS = 10_000L
+    val SESSION_PROBE_RETRY_DELAYS_MS: List<Long> = listOf(600L, 1200L, 1800L, 2500L)
+
+    /**
+     * Detects when a Sangfor aTrust gateway URL (`zts.ccsut.cn`) is a post-auth gateway portal
+     * landing page (e.g. `/portal/shortcut.html` or `/portal/...`) rather than an active login/verify step.
+     */
+    fun isGatewayPostAuthLandingUrl(url: String?): Boolean {
+        if (url.isNullOrBlank()) return false
+        val lower = url.trim().lowercase(Locale.ROOT)
+        val host = JwxtOnlineImportConfig.extractDisplayHost(lower)
+        if (host != "zts.ccsut.cn") return false
+        val path = runCatching { java.net.URI(lower).path.orEmpty() }.getOrDefault(lower)
+        val isAuthStep = path.contains("caslogin") ||
+            path.contains("/login") ||
+            path.contains("/verify") ||
+            path.contains("/auth") ||
+            path.contains("/passport")
+        return !isAuthStep && (path.contains("/portal") || path == "/" || path.isEmpty())
+    }
+
+    /**
+     * Detects intermediate CAS ticket / caslogin handoff URLs on `tls.ccsut.cn` where session
+     * cookies may still be settling immediately after first-time unified login.
+     */
+    fun isCasHandoffUrl(url: String?): Boolean {
+        if (url.isNullOrBlank()) return false
+        val lower = url.trim().lowercase(Locale.ROOT)
+        val host = JwxtOnlineImportConfig.extractDisplayHost(lower)
+        if (host != "tls.ccsut.cn") return false
+        return lower.contains("caslogin") || lower.contains("ticket=") || lower.contains("/sso")
+    }
+
+    /**
+     * Pure-Kotlin decision policy when same-origin `getXlzc` probe returns `retZero == false`
+     * (or times out / aborts with `httpCode <= 0`).
+     *
+     * Key guarantees:
+     * 1) Right after first-time user login (`hasVisitedAuthLogin == true`), NEVER immediately kick
+     *    back to portal login on the first transient 401/network race; perform bounded stepped retries
+     *    and an optional single JWXT reload to let CAS/aTrust cookies finish settling.
+     * 2) On cold start (`hasVisitedAuthLogin == false`), a clean HTTP 401/403/302/200-HTML immediately
+     *    guides user to official login; only transient network/abort (`httpCode <= 0`) retries once.
+     * 3) Strictly enforces [MAX_AUTO_REDIRECT_BUDGET] to prevent infinite redirect loops.
+     */
+    fun evaluatePostAuthProbeFailure(
+        hasVisitedAuthLogin: Boolean,
+        httpCode: Int,
+        retryCount: Int,
+        postAuthAdminReloadCount: Int,
+        totalAutoRedirects: Int,
+        currentUrl: String?
+    ): PostAuthProbeDecision {
+        if (totalAutoRedirects >= MAX_AUTO_REDIRECT_BUDGET) {
+            return PostAuthProbeDecision(
+                action = PostAuthProbeAction.FALLBACK_MANUAL_ASSIST,
+                reason = "自动重定向次数已达上限($totalAutoRedirects/$MAX_AUTO_REDIRECT_BUDGET)，避免循环跳转"
+            )
+        }
+
+        if (!hasVisitedAuthLogin) {
+            // Cold entry before user login: only retry once if fetch itself was aborted/timed out
+            if (httpCode <= 0 && retryCount == 0) {
+                return PostAuthProbeDecision(
+                    action = PostAuthProbeAction.RETRY_PROBE,
+                    delayMs = SESSION_PROBE_RETRY_DELAYS_MS.first(),
+                    reason = "首次会话核验请求中断(http=$httpCode)，重试一次确认"
+                )
+            }
+            return PostAuthProbeDecision(
+                action = PostAuthProbeAction.REDIRECT_TO_PORTAL_AUTH,
+                reason = "尚无有效教务会话(http=$httpCode)，前往官方融合门户登录"
+            )
+        }
+
+        // User has just completed authentication in this sync session -> allow bounded session settle
+        if (retryCount < MAX_SESSION_PROBE_RETRIES) {
+            // If stuck on a caslogin/ticket URL or after 2 failed probes, reload JWXT admin entry once to finalize session cookies
+            if (postAuthAdminReloadCount == 0 && (isCasHandoffUrl(currentUrl) || retryCount == 2)) {
+                return PostAuthProbeDecision(
+                    action = PostAuthProbeAction.RELOAD_JWXT_ADMIN,
+                    delayMs = 500L,
+                    reason = "首次登录后会话尚未就绪(http=$httpCode, 第${retryCount + 1}次)，重新进入教务入口完成会话建立"
+                )
+            }
+            val delayMs = SESSION_PROBE_RETRY_DELAYS_MS.getOrElse(retryCount) { SESSION_PROBE_RETRY_DELAYS_MS.last() }
+            return PostAuthProbeDecision(
+                action = PostAuthProbeAction.RETRY_PROBE,
+                delayMs = delayMs,
+                reason = "首次登录后会话建立中(http=$httpCode)，${delayMs}ms 后进行第 ${retryCount + 1}/$MAX_SESSION_PROBE_RETRIES 次核验"
+            )
+        }
+
+        // Bounded retries exhausted -> fall back cleanly to manual assist while keeping cookies intact
+        return PostAuthProbeDecision(
+            action = PostAuthProbeAction.FALLBACK_MANUAL_ASSIST,
+            reason = "首次登录后连续 $MAX_SESSION_PROBE_RETRIES 次会话核验未就绪(http=$httpCode)，已保留登录态并切换手动辅助"
+        )
+    }
+
+    /**
+     * Guard against duplicate download callbacks triggered within [DOWNLOAD_DEDUP_WINDOW_MS]
+     * or while a download/parse is already in progress.
+     */
+    fun shouldAcceptDownloadTrigger(
+        downloadOrParseInFlight: Boolean,
+        lastAcceptedAtMs: Long,
+        nowMs: Long,
+        lastFingerprint: String?,
+        currentFingerprint: String
+    ): Boolean {
+        if (downloadOrParseInFlight) return false
+        if (lastAcceptedAtMs > 0L &&
+            (nowMs - lastAcceptedAtMs) in 0L until DOWNLOAD_DEDUP_WINDOW_MS &&
+            !lastFingerprint.isNullOrBlank() &&
+            lastFingerprint == currentFingerprint
+        ) {
+            return false
+        }
+        return true
+    }
 
     /**
      * Classifies a WebView URL so the sync controller knows whether the user is still

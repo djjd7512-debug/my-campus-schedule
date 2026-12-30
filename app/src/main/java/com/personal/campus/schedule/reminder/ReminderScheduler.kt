@@ -97,10 +97,10 @@ object ReminderScheduler {
 
     suspend fun rescheduleAllSuspend(context: Context) {
         val app = context.applicationContext as? ScheduleApplication ?: return
-        ReminderNotificationHelper.ensureChannels(app)
+        val settings = app.preferences.getSnapshot()
+        ReminderNotificationHelper.syncChannelsForSettings(app, settings)
         ensurePeriodicReconciliation(app)
 
-        val settings = app.preferences.getSnapshot()
         if (!settings.remindersMasterEnabled) {
             cancelAllAlarms(app)
             return
