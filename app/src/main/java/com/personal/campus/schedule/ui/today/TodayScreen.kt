@@ -1,7 +1,9 @@
 package com.personal.campus.schedule.ui.today
 
+import android.app.DatePickerDialog
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,41 +20,62 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.CalendarToday
+import androidx.compose.material.icons.rounded.ChevronLeft
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Event
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.personal.campus.schedule.domain.calendar.FestivalCategory
+import com.personal.campus.schedule.domain.calendar.FestivalItem
 import com.personal.campus.schedule.domain.model.CourseTimeStatus
 import com.personal.campus.schedule.domain.model.TodayCourseItem
+import com.personal.campus.schedule.domain.usecase.AgendaConflict
+import com.personal.campus.schedule.domain.usecase.ResolvedPersonalEvent
 import com.personal.campus.schedule.domain.usecase.SemesterTimeState
+import com.personal.campus.schedule.domain.usecase.UnifiedAgendaEntry
 import com.personal.campus.schedule.ui.FLOATING_NAV_CLEARANCE
 import com.personal.campus.schedule.ui.components.GlassSurfaceStyle
 import com.personal.campus.schedule.ui.components.LiquidGlassBadge
 import com.personal.campus.schedule.ui.components.LiquidGlassButton
+import com.personal.campus.schedule.ui.components.LiquidGlassChip
+import com.personal.campus.schedule.ui.components.LiquidGlassCircleButton
 import com.personal.campus.schedule.ui.components.LiquidGlassSurface
 import com.personal.campus.schedule.ui.theme.LocalLiquidGlassColors
 import com.personal.campus.schedule.ui.theme.courseSwatchFor
 import com.personal.campus.schedule.util.DateTimeUtils
+import java.time.LocalDate
+import java.time.format.DateTimeFormatter
 
 @Composable
 fun TodayScreen(
@@ -61,43 +84,144 @@ fun TodayScreen(
     onClickCourse: (sessionId: Long) -> Unit
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
     val glassColors = LocalLiquidGlassColors.current
 
+    LaunchedEffect(Unit) {
+        viewModel.refreshCalendar()
+    }
+
+    val isViewingToday = state.date == state.realToday
+    val isViewingTomorrow = state.date == state.realToday.plusDays(1)
+    val pageTitle = when {
+        isViewingToday -> "今日日程"
+        isViewingTomorrow -> "明日日程"
+        else -> "${state.date.monthValue}月${state.date.dayOfMonth}日"
+    }
     val dayLabel = DateTimeUtils.dayOfWeekFullLabel(state.date.dayOfWeek.value)
+    val subtitleText = buildString {
+        append(DateTimeUtils.formatDate(state.date))
+        append(" · ")
+        append(dayLabel)
+        if (state.lunarLabel.isNotBlank()) {
+            append(" · ")
+            append(state.lunarLabel)
+        }
+    }
     val weekLabel = when (state.weekStatus.state) {
         SemesterTimeState.IN_PROGRESS -> "第 ${state.weekStatus.rawWeek} 周"
         SemesterTimeState.BEFORE_START -> "尚未开学"
         SemesterTimeState.AFTER_END -> "学期已结束"
     }
 
+    val festiveDecorActive = state.festivalDecorationEnabled &&
+        state.festivals.any { !it.isSolemn && it.category != FestivalCategory.SOLAR_TERM }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .statusBarsPadding()
     ) {
-        // Floating Title & Date Pill Header
+        // Floating Title & Date Header
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 18.dp, vertical = 12.dp),
+                .padding(horizontal = 18.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
                 Text(
-                    text = "今日课程",
+                    text = pageTitle,
                     style = MaterialTheme.typography.titleLarge,
                     color = glassColors.textPrimary
                 )
                 Text(
-                    text = "${DateTimeUtils.formatDate(state.date)} · $dayLabel",
+                    text = subtitleText,
                     style = MaterialTheme.typography.labelMedium,
-                    color = glassColors.textSecondary
+                    color = glassColors.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
-            LiquidGlassBadge(
-                text = weekLabel,
-                tint = glassColors.accent
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                if (state.calendarReadEnabled && state.hasCalendarReadPermission) {
+                    LiquidGlassCircleButton(
+                        icon = Icons.Rounded.Refresh,
+                        contentDescription = "刷新系统日历",
+                        size = 32.dp,
+                        iconSize = 16.dp,
+                        onClick = { viewModel.refreshCalendar() }
+                    )
+                }
+                LiquidGlassBadge(
+                    text = weekLabel,
+                    tint = glassColors.accent
+                )
+            }
+        }
+
+        // Date Switcher Capsule Row (Prev / Today / Tomorrow / Pick Date / Next)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            LiquidGlassCircleButton(
+                icon = Icons.Rounded.ChevronLeft,
+                contentDescription = "前一天",
+                size = 32.dp,
+                iconSize = 18.dp,
+                onClick = { viewModel.shiftDays(-1L) }
+            )
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                LiquidGlassChip(
+                    text = "今天",
+                    selected = isViewingToday,
+                    onClick = { viewModel.selectToday() }
+                )
+                LiquidGlassChip(
+                    text = "明天",
+                    selected = isViewingTomorrow,
+                    onClick = { viewModel.selectTomorrow() }
+                )
+                LiquidGlassChip(
+                    text = if (!isViewingToday && !isViewingTomorrow) {
+                        "${state.date.monthValue}/${state.date.dayOfMonth}"
+                    } else "选日期",
+                    leadingIcon = Icons.Rounded.CalendarMonth,
+                    selected = !isViewingToday && !isViewingTomorrow,
+                    onClick = {
+                        DatePickerDialog(
+                            context,
+                            { _, y, m, d -> viewModel.selectDate(LocalDate.of(y, m + 1, d)) },
+                            state.date.year,
+                            state.date.monthValue - 1,
+                            state.date.dayOfMonth
+                        ).show()
+                    }
+                )
+            }
+            LiquidGlassCircleButton(
+                icon = Icons.Rounded.ChevronRight,
+                contentDescription = "后一天",
+                size = 32.dp,
+                iconSize = 18.dp,
+                onClick = { viewModel.shiftDays(1L) }
             )
         }
 
@@ -113,120 +237,121 @@ fun TodayScreen(
             return@Column
         }
 
-        if (state.items.isEmpty()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .navigationBarsPadding()
-                    .padding(horizontal = 28.dp)
-                    .padding(bottom = FLOATING_NAV_CLEARANCE + 24.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                LiquidGlassSurface(
-                    shape = RoundedCornerShape(28.dp),
-                    style = GlassSurfaceStyle.ELEVATED,
-                    elevation = 12.dp,
-                    contentPadding = PaddingValues(horizontal = 26.dp, vertical = 28.dp)
-                ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(58.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    Brush.linearGradient(
-                                        listOf(
-                                            glassColors.accent.copy(alpha = 0.20f),
-                                            glassColors.accentSecondary.copy(alpha = 0.14f)
-                                        )
-                                    )
-                                )
-                                .border(0.9.dp, glassColors.borderTopLeft, CircleShape),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.WbSunny,
-                                contentDescription = null,
-                                tint = glassColors.accent,
-                                modifier = Modifier.size(30.dp)
-                            )
-                        }
-                        Text(
-                            text = "今天没有课程安排",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = glassColors.textPrimary
-                        )
-                        Text(
-                            text = "享受从容的一天，或前往周课表查看本周其他安排。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = glassColors.textSecondary
-                        )
-                        Spacer(modifier = Modifier.height(2.dp))
-                        LiquidGlassButton(
-                            text = "查看本周课表",
-                            icon = Icons.Rounded.CalendarToday,
-                            primary = true,
-                            height = 42.dp,
-                            onClick = onJumpToWeek
-                        )
-                    }
-                }
-            }
-            return@Column
-        }
-
-        val ongoing = state.items.firstOrNull { it.status == CourseTimeStatus.ONGOING }
+        val ongoing = if (isViewingToday) state.items.firstOrNull { it.status == CourseTimeStatus.ONGOING } else null
         val heroItem = ongoing ?: state.nextCourse
+        val hasAnyAgenda = state.timeline.isNotEmpty() || state.allDayEvents.isNotEmpty()
 
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
                 start = 16.dp,
                 end = 16.dp,
-                top = 4.dp,
+                top = 2.dp,
                 bottom = 12.dp
             ),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            if (heroItem != null) {
-                item(key = "hero") {
-                    HeroGlassCourseCard(
-                        course = heroItem,
-                        onClick = { onClickCourse(heroItem.item.sessionId) }
+            // Contextual Greeting + Festival/Solar Term Badges
+            if (state.greetingText.isNotBlank() || state.festivals.isNotEmpty()) {
+                item(key = "greeting-card") {
+                    GreetingAndFestivalGlassCard(
+                        greeting = state.greetingText,
+                        festivals = state.festivals,
+                        festiveDecor = festiveDecorActive
                     )
                 }
             }
 
-            item(key = "list-header") {
-                val remaining = state.items.count { it.status != CourseTimeStatus.FINISHED }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 4.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "今日日程",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = glassColors.textPrimary
-                    )
-                    Text(
-                        text = "共 ${state.items.size} 门 · 待上 $remaining 门",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = glassColors.textSecondary
-                    )
+            // Course vs Personal Event Time Conflict Alert
+            if (state.conflicts.isNotEmpty()) {
+                item(key = "conflicts-banner") {
+                    AgendaConflictBanner(conflicts = state.conflicts)
                 }
             }
 
-            items(state.items, key = { "${it.item.sessionId}-${it.item.startSection}" }) { course ->
-                TodayGlassCourseCard(
-                    course = course,
-                    onClick = { onClickCourse(course.item.sessionId) }
-                )
+            // All-day / Multi-day Personal Events from System Calendar
+            if (state.allDayEvents.isNotEmpty()) {
+                item(key = "all-day-events") {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "全天与跨日安排 (${state.allDayEvents.size})",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = glassColors.textSecondary,
+                            modifier = Modifier.padding(horizontal = 4.dp)
+                        )
+                        state.allDayEvents.forEach { ev ->
+                            PersonalEventGlassCard(resolved = ev)
+                        }
+                    }
+                }
+            }
+
+            if (!hasAnyAgenda) {
+                item(key = "empty-day") {
+                    EmptyAgendaGlassCard(
+                        isToday = isViewingToday,
+                        isTomorrow = isViewingTomorrow,
+                        greeting = state.greetingText,
+                        onJumpToWeek = onJumpToWeek,
+                        onCheckTomorrow = { viewModel.selectTomorrow() }
+                    )
+                }
+            } else {
+                if (heroItem != null) {
+                    item(key = "hero") {
+                        HeroGlassCourseCard(
+                            course = heroItem,
+                            onClick = { onClickCourse(heroItem.item.sessionId) }
+                        )
+                    }
+                }
+
+                item(key = "list-header") {
+                    val remainingCourses = state.items.count { it.status != CourseTimeStatus.FINISHED }
+                    val summaryParts = buildList {
+                        if (state.items.isNotEmpty()) {
+                            add(
+                                if (isViewingToday) "${state.items.size} 门课（待上 $remainingCourses）"
+                                else "${state.items.size} 门课"
+                            )
+                        }
+                        if (state.personalEventCount > 0) {
+                            add("${state.personalEventCount} 项个人日程")
+                        }
+                    }.joinToString(" · ")
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "时间线",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = glassColors.textPrimary
+                        )
+                        Text(
+                            text = summaryParts,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = glassColors.textSecondary
+                        )
+                    }
+                }
+
+                items(state.timeline, key = { it.stableKey }) { entry ->
+                    when (entry) {
+                        is UnifiedAgendaEntry.CourseEntry -> TodayGlassCourseCard(
+                            course = entry.course,
+                            hasPersonalConflict = entry.hasPersonalConflict,
+                            onClick = { onClickCourse(entry.course.item.sessionId) }
+                        )
+                        is UnifiedAgendaEntry.PersonalEventEntry -> PersonalEventGlassCard(
+                            resolved = entry.resolved
+                        )
+                    }
+                }
             }
 
             item(key = "bottom-clearance") {
@@ -235,6 +360,306 @@ fun TodayScreen(
                         .navigationBarsPadding()
                         .height(FLOATING_NAV_CLEARANCE + 16.dp)
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun GreetingAndFestivalGlassCard(
+    greeting: String,
+    festivals: List<FestivalItem>,
+    festiveDecor: Boolean
+) {
+    val glassColors = LocalLiquidGlassColors.current
+    val warmGold = Color(0xFFD97706)
+
+    LiquidGlassSurface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        style = if (festiveDecor) GlassSurfaceStyle.TINTED_ACCENT else GlassSurfaceStyle.CARD,
+        elevation = 4.dp,
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (festivals.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (festiveDecor) {
+                        Icon(
+                            imageVector = Icons.Rounded.AutoAwesome,
+                            contentDescription = null,
+                            tint = warmGold,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                    festivals.forEach { fest ->
+                        val pillTint = when {
+                            fest.isSolemn -> glassColors.textSecondary
+                            fest.category == FestivalCategory.SOLAR_TERM -> Color(0xFF0D9488)
+                            fest.category == FestivalCategory.INTERNATIONAL -> Color(0xFF6366F1)
+                            festiveDecor -> warmGold
+                            else -> glassColors.accent
+                        }
+                        val suffix = when {
+                            fest.isMakeupWorkday -> " · 调休补班"
+                            fest.isConfirmedHolidayOff -> " · 休"
+                            else -> ""
+                        }
+                        LiquidGlassBadge(
+                            text = "${fest.name}$suffix",
+                            tint = pillTint,
+                            filled = false
+                        )
+                    }
+                }
+            }
+            if (greeting.isNotBlank()) {
+                Text(
+                    text = greeting,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = glassColors.textPrimary,
+                    lineHeight = 19.sp
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AgendaConflictBanner(conflicts: List<AgendaConflict>) {
+    val glassColors = LocalLiquidGlassColors.current
+    val hhmm = DateTimeFormatter.ofPattern("HH:mm")
+
+    LiquidGlassSurface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        style = GlassSurfaceStyle.ERROR_SOFT,
+        elevation = 3.dp,
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.WarningAmber,
+                    contentDescription = null,
+                    tint = glassColors.error,
+                    modifier = Modifier.size(16.dp)
+                )
+                Text(
+                    text = "检测到 ${conflicts.size} 处课程与个人日程时间冲突",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = glassColors.error
+                )
+            }
+            conflicts.take(3).forEach { c ->
+                Text(
+                    text = "• ${c.course.item.name} 与「${c.personalEvent.event.title}」在 ${c.overlapStart.format(hhmm)}–${c.overlapEnd.format(hhmm)} 重叠",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = glassColors.textPrimary
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PersonalEventGlassCard(resolved: ResolvedPersonalEvent) {
+    val glassColors = LocalLiquidGlassColors.current
+    val event = resolved.event
+    val isFinished = resolved.status == CourseTimeStatus.FINISHED
+    val accentColor = if (event.colorInt != 0) {
+        Color(event.colorInt).copy(alpha = 1f)
+    } else {
+        Color(0xFF8B5CF6)
+    }
+
+    LiquidGlassSurface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .alpha(if (isFinished) 0.62f else 1f),
+        shape = RoundedCornerShape(20.dp),
+        style = GlassSurfaceStyle.CARD,
+        elevation = 4.dp,
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(4.dp)
+                    .height(42.dp)
+                    .clip(CircleShape)
+                    .background(if (resolved.hasCourseConflict) glassColors.error else accentColor)
+            )
+            Spacer(modifier = Modifier.width(12.dp))
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Event,
+                        contentDescription = null,
+                        tint = accentColor,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Text(
+                        text = event.title,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = glassColors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (resolved.hasCourseConflict) {
+                        LiquidGlassBadge(
+                            text = "时间冲突",
+                            tint = glassColors.error,
+                            filled = false
+                        )
+                    }
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = event.calendarName,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = accentColor
+                    )
+                    if (event.isRecurring) {
+                        Icon(
+                            imageVector = Icons.Rounded.Repeat,
+                            contentDescription = "重复日程",
+                            tint = glassColors.textTertiary,
+                            modifier = Modifier.size(13.dp)
+                        )
+                    }
+                    if (event.location.isNotBlank()) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Rounded.LocationOn,
+                                contentDescription = null,
+                                tint = glassColors.textSecondary,
+                                modifier = Modifier.size(12.dp)
+                            )
+                            Text(
+                                text = event.location,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = glassColors.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = resolved.timeRangeText,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = glassColors.textPrimary
+            )
+        }
+    }
+}
+
+@Composable
+private fun EmptyAgendaGlassCard(
+    isToday: Boolean,
+    isTomorrow: Boolean,
+    greeting: String,
+    onJumpToWeek: () -> Unit,
+    onCheckTomorrow: () -> Unit
+) {
+    val glassColors = LocalLiquidGlassColors.current
+    val headline = when {
+        isToday -> "今天没有课程与日程安排"
+        isTomorrow -> "明天没有课程与日程安排"
+        else -> "这一天没有课程与日程安排"
+    }
+
+    LiquidGlassSurface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 12.dp),
+        shape = RoundedCornerShape(26.dp),
+        style = GlassSurfaceStyle.ELEVATED,
+        elevation = 10.dp,
+        contentPadding = PaddingValues(horizontal = 24.dp, vertical = 26.dp)
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(54.dp)
+                    .clip(CircleShape)
+                    .background(
+                        Brush.linearGradient(
+                            listOf(
+                                glassColors.accent.copy(alpha = 0.20f),
+                                glassColors.accentSecondary.copy(alpha = 0.14f)
+                            )
+                        )
+                    )
+                    .border(0.9.dp, glassColors.borderTopLeft, CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.WbSunny,
+                    contentDescription = null,
+                    tint = glassColors.accent,
+                    modifier = Modifier.size(28.dp)
+                )
+            }
+            Text(
+                text = headline,
+                style = MaterialTheme.typography.titleMedium,
+                color = glassColors.textPrimary
+            )
+            Text(
+                text = greeting.ifBlank { "享受从容的一天，或前往周课表查看本周其他安排。" },
+                style = MaterialTheme.typography.bodySmall,
+                color = glassColors.textSecondary
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                LiquidGlassButton(
+                    text = "查看周课表",
+                    icon = Icons.Rounded.CalendarToday,
+                    primary = true,
+                    height = 40.dp,
+                    onClick = onJumpToWeek
+                )
+                if (isToday) {
+                    LiquidGlassButton(
+                        text = "看看明天",
+                        primary = false,
+                        height = 40.dp,
+                        onClick = onCheckTomorrow
+                    )
+                }
             }
         }
     }
@@ -361,6 +786,7 @@ private fun HeroGlassCourseCard(
 @Composable
 private fun TodayGlassCourseCard(
     course: TodayCourseItem,
+    hasPersonalConflict: Boolean,
     onClick: () -> Unit
 ) {
     val glassColors = LocalLiquidGlassColors.current
@@ -401,7 +827,7 @@ private fun TodayGlassCourseCard(
                     .width(4.dp)
                     .height(44.dp)
                     .clip(CircleShape)
-                    .background(swatch.accent)
+                    .background(if (hasPersonalConflict) glassColors.error else swatch.accent)
             )
             Spacer(modifier = Modifier.width(12.dp))
 
@@ -411,7 +837,7 @@ private fun TodayGlassCourseCard(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Text(
                         text = course.item.name,
@@ -426,6 +852,13 @@ private fun TodayGlassCourseCard(
                         tint = statusTint,
                         filled = isOngoing
                     )
+                    if (hasPersonalConflict) {
+                        LiquidGlassBadge(
+                            text = "日程冲突",
+                            tint = glassColors.error,
+                            filled = false
+                        )
+                    }
                 }
 
                 Row(

@@ -5,6 +5,7 @@ import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Update
+import com.personal.campus.schedule.data.local.entity.CalendarEventMappingEntity
 import com.personal.campus.schedule.data.local.entity.CourseEntity
 import com.personal.campus.schedule.data.local.entity.CourseOverrideEntity
 import com.personal.campus.schedule.data.local.entity.CourseSessionEntity
@@ -163,4 +164,24 @@ interface ScheduleDao {
 
     @Query("DELETE FROM course_overrides WHERE targetSessionId = :sessionId")
     suspend fun deleteOverridesForSession(sessionId: Long)
+
+    // --- System Calendar Event Mappings (Room v2) ---
+
+    @Query("SELECT * FROM calendar_event_mappings WHERE semesterId = :semesterId")
+    suspend fun getCalendarMappingsForSemester(semesterId: Long): List<CalendarEventMappingEntity>
+
+    @Query("SELECT * FROM calendar_event_mappings")
+    suspend fun getAllCalendarMappings(): List<CalendarEventMappingEntity>
+
+    @Query("SELECT systemEventId FROM calendar_event_mappings")
+    suspend fun getAllMappedSystemEventIds(): List<Long>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertCalendarMapping(mapping: CalendarEventMappingEntity): Long
+
+    @Query("DELETE FROM calendar_event_mappings WHERE id = :id")
+    suspend fun deleteCalendarMappingById(id: Long)
+
+    @Query("DELETE FROM calendar_event_mappings WHERE semesterId = :semesterId")
+    suspend fun deleteCalendarMappingsForSemester(semesterId: Long)
 }

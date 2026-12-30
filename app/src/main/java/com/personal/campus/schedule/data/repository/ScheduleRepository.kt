@@ -2,6 +2,7 @@ package com.personal.campus.schedule.data.repository
 
 import androidx.room.withTransaction
 import com.personal.campus.schedule.data.local.database.ScheduleDatabase
+import com.personal.campus.schedule.data.local.entity.CalendarEventMappingEntity
 import com.personal.campus.schedule.data.local.entity.CourseEntity
 import com.personal.campus.schedule.data.local.entity.CourseOverrideEntity
 import com.personal.campus.schedule.data.local.entity.CourseSessionEntity
@@ -126,6 +127,24 @@ class ScheduleRepository(
 
     suspend fun getTimeSlotsSnapshot(semesterId: Long): List<TimeSlotEntity> =
         dao.getTimeSlots(semesterId)
+
+    suspend fun getCalendarMappingsForSemester(semesterId: Long): List<CalendarEventMappingEntity> =
+        dao.getCalendarMappingsForSemester(semesterId)
+
+    suspend fun getAllCalendarMappings(): List<CalendarEventMappingEntity> =
+        dao.getAllCalendarMappings()
+
+    suspend fun getAllMappedSystemEventIds(): Set<Long> =
+        dao.getAllMappedSystemEventIds().toHashSet()
+
+    suspend fun upsertCalendarMapping(mapping: CalendarEventMappingEntity): Long =
+        dao.upsertCalendarMapping(mapping)
+
+    suspend fun deleteCalendarMappingById(id: Long) =
+        dao.deleteCalendarMappingById(id)
+
+    suspend fun deleteCalendarMappingsForSemester(semesterId: Long) =
+        dao.deleteCalendarMappingsForSemester(semesterId)
 
     suspend fun updateSemesterConfig(
         semesterId: Long,

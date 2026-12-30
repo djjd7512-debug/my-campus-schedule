@@ -13,6 +13,7 @@ import com.personal.campus.schedule.domain.usecase.ResolveWeekScheduleUseCase
 import com.personal.campus.schedule.domain.usecase.SemesterTimeState
 import com.personal.campus.schedule.domain.usecase.WeekCalculator
 import com.personal.campus.schedule.domain.usecase.WeekStatus
+import com.personal.campus.schedule.reminder.ReminderScheduler
 import com.personal.campus.schedule.widget.WidgetUpdateHelper
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -138,6 +139,7 @@ class WeekScheduleViewModel(application: Application) : AndroidViewModel(applica
         viewModelScope.launch {
             repository.addManualCourse(semesterId, input)
             WidgetUpdateHelper.refreshAllWidgets(app)
+            ReminderScheduler.rescheduleAllAsync(app, triggerAutoCalendarSync = true)
             onDone()
         }
     }
@@ -152,6 +154,7 @@ class WeekScheduleViewModel(application: Application) : AndroidViewModel(applica
         viewModelScope.launch {
             repository.editSession(sessionId, scope, targetWeek, input)
             WidgetUpdateHelper.refreshAllWidgets(app)
+            ReminderScheduler.rescheduleAllAsync(app, triggerAutoCalendarSync = true)
             onDone()
         }
     }
@@ -165,6 +168,7 @@ class WeekScheduleViewModel(application: Application) : AndroidViewModel(applica
         viewModelScope.launch {
             repository.deleteSession(sessionId, scope, targetWeek)
             WidgetUpdateHelper.refreshAllWidgets(app)
+            ReminderScheduler.rescheduleAllAsync(app, triggerAutoCalendarSync = true)
             onDone()
         }
     }
@@ -173,6 +177,7 @@ class WeekScheduleViewModel(application: Application) : AndroidViewModel(applica
         viewModelScope.launch {
             repository.restoreSessionOverrides(sessionId)
             WidgetUpdateHelper.refreshAllWidgets(app)
+            ReminderScheduler.rescheduleAllAsync(app, triggerAutoCalendarSync = true)
             onDone()
         }
     }

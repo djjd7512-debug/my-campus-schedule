@@ -6,19 +6,54 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.personal.campus.schedule.domain.model.GlassEffectMode
 import com.personal.campus.schedule.domain.model.ThemeMode
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
 private val Context.scheduleDataStore: DataStore<Preferences> by preferencesDataStore(name = "app_settings")
 
 data class UserSettings(
+    // V1.0 / V1.1 existing appearance preferences
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val showNonCurrentWeek: Boolean = false,
-    val glassEffectMode: GlassEffectMode = GlassEffectMode.AUTO
-)
+    val glassEffectMode: GlassEffectMode = GlassEffectMode.AUTO,
+    // V1.2 System Calendar preferences
+    val calendarReadEnabled: Boolean = false,
+    val calendarWriteEnabled: Boolean = false,
+    val calendarAutoSyncEnabled: Boolean = true,
+    val selectedReadCalendarIds: Set<Long> = emptySet(),
+    val targetWriteCalendarId: Long = -1L,
+    // V1.2 Smart Reminder & Humanistic Care preferences
+    val remindersMasterEnabled: Boolean = true,
+    val nextDayReminderEnabled: Boolean = true,
+    val nextDayReminderMinuteOfDay: Int = 21 * 60 + 30, // 21:30 default
+    val preClassReminderEnabled: Boolean = true,
+    val preClassLeadMinutes: Int = 15,
+    val personalEventReminderEnabled: Boolean = true,
+    val noClassDayReminderEnabled: Boolean = true,
+    val chineseFestivalReminderEnabled: Boolean = true,
+    val internationalFestivalReminderEnabled: Boolean = true,
+    val solarTermReminderEnabled: Boolean = true,
+    val careCopyEnabled: Boolean = true,
+    val festivalDecorationEnabled: Boolean = true,
+    val quietHoursEnabled: Boolean = false,
+    val quietStartMinuteOfDay: Int = 23 * 60, // 23:00
+    val quietEndMinuteOfDay: Int = 7 * 60     // 07:00
+) {
+    fun formatMinuteOfDay(minutes: Int): String {
+        val clamped = minutes.coerceIn(0, 23 * 60 + 59)
+        return "%02d:%02d".format(clamped / 60, clamped % 60)
+    }
+
+    val nextDayReminderTimeText: String get() = formatMinuteOfDay(nextDayReminderMinuteOfDay)
+    val quietStartText: String get() = formatMinuteOfDay(quietStartMinuteOfDay)
+    val quietEndText: String get() = formatMinuteOfDay(quietEndMinuteOfDay)
+}
 
 class AppPreferences(private val context: Context) {
 
@@ -26,6 +61,28 @@ class AppPreferences(private val context: Context) {
         val THEME_MODE = intPreferencesKey("theme_mode")
         val SHOW_NON_CURRENT_WEEK = booleanPreferencesKey("show_non_current_week")
         val GLASS_EFFECT_MODE = intPreferencesKey("glass_effect_mode")
+
+        val CALENDAR_READ_ENABLED = booleanPreferencesKey("calendar_read_enabled")
+        val CALENDAR_WRITE_ENABLED = booleanPreferencesKey("calendar_write_enabled")
+        val CALENDAR_AUTO_SYNC_ENABLED = booleanPreferencesKey("calendar_auto_sync_enabled")
+        val SELECTED_READ_CALENDAR_IDS = stringSetPreferencesKey("selected_read_calendar_ids")
+        val TARGET_WRITE_CALENDAR_ID = longPreferencesKey("target_write_calendar_id")
+
+        val REMINDERS_MASTER_ENABLED = booleanPreferencesKey("reminders_master_enabled")
+        val NEXT_DAY_REMINDER_ENABLED = booleanPreferencesKey("next_day_reminder_enabled")
+        val NEXT_DAY_REMINDER_MIN = intPreferencesKey("next_day_reminder_minute")
+        val PRE_CLASS_REMINDER_ENABLED = booleanPreferencesKey("pre_class_reminder_enabled")
+        val PRE_CLASS_LEAD_MINUTES = intPreferencesKey("pre_class_lead_minutes")
+        val PERSONAL_EVENT_REMINDER_ENABLED = booleanPreferencesKey("personal_event_reminder_enabled")
+        val NO_CLASS_DAY_REMINDER_ENABLED = booleanPreferencesKey("no_class_day_reminder_enabled")
+        val CHINESE_FESTIVAL_REMINDER_ENABLED = booleanPreferencesKey("chinese_festival_reminder_enabled")
+        val INTERNATIONAL_FESTIVAL_REMINDER_ENABLED = booleanPreferencesKey("international_festival_reminder_enabled")
+        val SOLAR_TERM_REMINDER_ENABLED = booleanPreferencesKey("solar_term_reminder_enabled")
+        val CARE_COPY_ENABLED = booleanPreferencesKey("care_copy_enabled")
+        val FESTIVAL_DECORATION_ENABLED = booleanPreferencesKey("festival_decoration_enabled")
+        val QUIET_HOURS_ENABLED = booleanPreferencesKey("quiet_hours_enabled")
+        val QUIET_START_MIN = intPreferencesKey("quiet_start_minute")
+        val QUIET_END_MIN = intPreferencesKey("quiet_end_minute")
     }
 
     val settingsFlow: Flow<UserSettings> = context.scheduleDataStore.data.map { prefs ->
@@ -33,28 +90,134 @@ class AppPreferences(private val context: Context) {
         val mode = ThemeMode.entries.getOrElse(modeOrdinal) { ThemeMode.SYSTEM }
         val glassOrdinal = prefs[Keys.GLASS_EFFECT_MODE] ?: GlassEffectMode.AUTO.ordinal
         val glassMode = GlassEffectMode.entries.getOrElse(glassOrdinal) { GlassEffectMode.AUTO }
+        val readIds = prefs[Keys.SELECTED_READ_CALENDAR_IDS]
+            ?.mapNotNull { it.toLongOrNull() }
+            ?.toSet()
+            ?: emptySet()
+
         UserSettings(
             themeMode = mode,
             showNonCurrentWeek = prefs[Keys.SHOW_NON_CURRENT_WEEK] ?: false,
-            glassEffectMode = glassMode
+            glassEffectMode = glassMode,
+            calendarReadEnabled = prefs[Keys.CALENDAR_READ_ENABLED] ?: false,
+            calendarWriteEnabled = prefs[Keys.CALENDAR_WRITE_ENABLED] ?: false,
+            calendarAutoSyncEnabled = prefs[Keys.CALENDAR_AUTO_SYNC_ENABLED] ?: true,
+            selectedReadCalendarIds = readIds,
+            targetWriteCalendarId = prefs[Keys.TARGET_WRITE_CALENDAR_ID] ?: -1L,
+            remindersMasterEnabled = prefs[Keys.REMINDERS_MASTER_ENABLED] ?: true,
+            nextDayReminderEnabled = prefs[Keys.NEXT_DAY_REMINDER_ENABLED] ?: true,
+            nextDayReminderMinuteOfDay = prefs[Keys.NEXT_DAY_REMINDER_MIN] ?: (21 * 60 + 30),
+            preClassReminderEnabled = prefs[Keys.PRE_CLASS_REMINDER_ENABLED] ?: true,
+            preClassLeadMinutes = prefs[Keys.PRE_CLASS_LEAD_MINUTES] ?: 15,
+            personalEventReminderEnabled = prefs[Keys.PERSONAL_EVENT_REMINDER_ENABLED] ?: true,
+            noClassDayReminderEnabled = prefs[Keys.NO_CLASS_DAY_REMINDER_ENABLED] ?: true,
+            chineseFestivalReminderEnabled = prefs[Keys.CHINESE_FESTIVAL_REMINDER_ENABLED] ?: true,
+            internationalFestivalReminderEnabled = prefs[Keys.INTERNATIONAL_FESTIVAL_REMINDER_ENABLED] ?: true,
+            solarTermReminderEnabled = prefs[Keys.SOLAR_TERM_REMINDER_ENABLED] ?: true,
+            careCopyEnabled = prefs[Keys.CARE_COPY_ENABLED] ?: true,
+            festivalDecorationEnabled = prefs[Keys.FESTIVAL_DECORATION_ENABLED] ?: true,
+            quietHoursEnabled = prefs[Keys.QUIET_HOURS_ENABLED] ?: false,
+            quietStartMinuteOfDay = prefs[Keys.QUIET_START_MIN] ?: (23 * 60),
+            quietEndMinuteOfDay = prefs[Keys.QUIET_END_MIN] ?: (7 * 60)
         )
     }
 
+    suspend fun getSnapshot(): UserSettings = settingsFlow.first()
+
     suspend fun setThemeMode(mode: ThemeMode) {
-        context.scheduleDataStore.edit { prefs ->
-            prefs[Keys.THEME_MODE] = mode.ordinal
-        }
+        context.scheduleDataStore.edit { it[Keys.THEME_MODE] = mode.ordinal }
     }
 
     suspend fun setShowNonCurrentWeek(enabled: Boolean) {
-        context.scheduleDataStore.edit { prefs ->
-            prefs[Keys.SHOW_NON_CURRENT_WEEK] = enabled
-        }
+        context.scheduleDataStore.edit { it[Keys.SHOW_NON_CURRENT_WEEK] = enabled }
     }
 
     suspend fun setGlassEffectMode(mode: GlassEffectMode) {
-        context.scheduleDataStore.edit { prefs ->
-            prefs[Keys.GLASS_EFFECT_MODE] = mode.ordinal
+        context.scheduleDataStore.edit { it[Keys.GLASS_EFFECT_MODE] = mode.ordinal }
+    }
+
+    suspend fun setCalendarReadEnabled(enabled: Boolean) {
+        context.scheduleDataStore.edit { it[Keys.CALENDAR_READ_ENABLED] = enabled }
+    }
+
+    suspend fun setCalendarWriteEnabled(enabled: Boolean) {
+        context.scheduleDataStore.edit { it[Keys.CALENDAR_WRITE_ENABLED] = enabled }
+    }
+
+    suspend fun setCalendarAutoSyncEnabled(enabled: Boolean) {
+        context.scheduleDataStore.edit { it[Keys.CALENDAR_AUTO_SYNC_ENABLED] = enabled }
+    }
+
+    suspend fun setSelectedReadCalendarIds(ids: Set<Long>) {
+        context.scheduleDataStore.edit {
+            it[Keys.SELECTED_READ_CALENDAR_IDS] = ids.map { id -> id.toString() }.toSet()
+        }
+    }
+
+    suspend fun setTargetWriteCalendarId(calendarId: Long) {
+        context.scheduleDataStore.edit { it[Keys.TARGET_WRITE_CALENDAR_ID] = calendarId }
+    }
+
+    suspend fun setRemindersMasterEnabled(enabled: Boolean) {
+        context.scheduleDataStore.edit { it[Keys.REMINDERS_MASTER_ENABLED] = enabled }
+    }
+
+    suspend fun setNextDayReminderEnabled(enabled: Boolean) {
+        context.scheduleDataStore.edit { it[Keys.NEXT_DAY_REMINDER_ENABLED] = enabled }
+    }
+
+    suspend fun setNextDayReminderMinuteOfDay(minuteOfDay: Int) {
+        context.scheduleDataStore.edit {
+            it[Keys.NEXT_DAY_REMINDER_MIN] = minuteOfDay.coerceIn(0, 23 * 60 + 59)
+        }
+    }
+
+    suspend fun setPreClassReminderEnabled(enabled: Boolean) {
+        context.scheduleDataStore.edit { it[Keys.PRE_CLASS_REMINDER_ENABLED] = enabled }
+    }
+
+    suspend fun setPreClassLeadMinutes(minutes: Int) {
+        context.scheduleDataStore.edit {
+            it[Keys.PRE_CLASS_LEAD_MINUTES] = minutes.coerceIn(5, 90)
+        }
+    }
+
+    suspend fun setPersonalEventReminderEnabled(enabled: Boolean) {
+        context.scheduleDataStore.edit { it[Keys.PERSONAL_EVENT_REMINDER_ENABLED] = enabled }
+    }
+
+    suspend fun setNoClassDayReminderEnabled(enabled: Boolean) {
+        context.scheduleDataStore.edit { it[Keys.NO_CLASS_DAY_REMINDER_ENABLED] = enabled }
+    }
+
+    suspend fun setChineseFestivalReminderEnabled(enabled: Boolean) {
+        context.scheduleDataStore.edit { it[Keys.CHINESE_FESTIVAL_REMINDER_ENABLED] = enabled }
+    }
+
+    suspend fun setInternationalFestivalReminderEnabled(enabled: Boolean) {
+        context.scheduleDataStore.edit { it[Keys.INTERNATIONAL_FESTIVAL_REMINDER_ENABLED] = enabled }
+    }
+
+    suspend fun setSolarTermReminderEnabled(enabled: Boolean) {
+        context.scheduleDataStore.edit { it[Keys.SOLAR_TERM_REMINDER_ENABLED] = enabled }
+    }
+
+    suspend fun setCareCopyEnabled(enabled: Boolean) {
+        context.scheduleDataStore.edit { it[Keys.CARE_COPY_ENABLED] = enabled }
+    }
+
+    suspend fun setFestivalDecorationEnabled(enabled: Boolean) {
+        context.scheduleDataStore.edit { it[Keys.FESTIVAL_DECORATION_ENABLED] = enabled }
+    }
+
+    suspend fun setQuietHoursEnabled(enabled: Boolean) {
+        context.scheduleDataStore.edit { it[Keys.QUIET_HOURS_ENABLED] = enabled }
+    }
+
+    suspend fun setQuietHoursRange(startMinute: Int, endMinute: Int) {
+        context.scheduleDataStore.edit {
+            it[Keys.QUIET_START_MIN] = startMinute.coerceIn(0, 23 * 60 + 59)
+            it[Keys.QUIET_END_MIN] = endMinute.coerceIn(0, 23 * 60 + 59)
         }
     }
 }

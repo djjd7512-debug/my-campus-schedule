@@ -3,6 +3,10 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.READ_CALENDAR" />
+    <uses-permission android:name="android.permission.WRITE_CALENDAR" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
 
     <application
         android:name=".ScheduleApplication"
@@ -60,6 +64,25 @@
                 <action android:name="android.intent.action.TIMEZONE_CHANGED" />
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="com.personal.campus.schedule.ACTION_MIDNIGHT_WIDGET_REFRESH" />
+            </intent-filter>
+        </receiver>
+
+        <!-- Smart Reminders & Boot / Timezone / Package-Replace Recovery -->
+        <receiver
+            android:name=".reminder.ReminderReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.personal.campus.schedule.ACTION_REMINDER_PRE_CLASS" />
+                <action android:name="com.personal.campus.schedule.ACTION_REMINDER_NEXT_DAY" />
+                <action android:name="com.personal.campus.schedule.ACTION_REMINDER_PERSONAL_EVENT" />
+                <action android:name="com.personal.campus.schedule.ACTION_REMINDER_FESTIVAL" />
+                <action android:name="com.personal.campus.schedule.ACTION_REMINDER_LAST_CLASS" />
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.DATE_CHANGED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />
             </intent-filter>
         </receiver>
     </application>

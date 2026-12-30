@@ -1,8 +1,17 @@
 package com.personal.campus.schedule.ui.settings
 
+import android.Manifest
 import android.app.DatePickerDialog
+import android.app.TimePickerDialog
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,20 +32,30 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Alarm
 import androidx.compose.material.icons.rounded.CalendarMonth
+import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.EventAvailable
 import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -46,7 +65,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -82,7 +100,56 @@ fun SettingsScreen(
 
     var showSemesterDialog by remember { mutableStateOf(false) }
     var showTimeSlotsDialog by remember { mutableStateOf(false) }
+    var showReadCalendarsDialog by remember { mutableStateOf(false) }
+    var showTargetCalendarDialog by remember { mutableStateOf(false) }
     var feedbackBanner by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(Unit) {
+        viewModel.refreshCapabilitiesAndCalendars()
+    }
+
+    val readCalendarPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        viewModel.refreshCapabilitiesAndCalendars()
+        if (granted) {
+            viewModel.setCalendarReadEnabled(true)
+            feedbackBanner = "已授权读取系统日历，可在「今日日程」查看个人安排"
+        } else {
+            viewModel.setCalendarReadEnabled(false)
+            feedbackBanner = "未授予日历读取权限，课表与其他功能仍可正常使用"
+        }
+    }
+
+    val writeCalendarPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { result ->
+        viewModel.refreshCapabilitiesAndCalendars()
+        val ok = (result[Manifest.permission.READ_CALENDAR] == true) &&
+            (result[Manifest.permission.WRITE_CALENDAR] == true)
+        if (ok) {
+            viewModel.setCalendarWriteEnabled(true)
+            viewModel.syncCoursesToCalendarNow { msg -> feedbackBanner = msg }
+        } else {
+            viewModel.setCalendarWriteEnabled(false)
+            feedbackBanner = "未授予日历读写权限，课程将仅保存在本应用本地数据库"
+        }
+    }
+
+    val notificationPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        viewModel.refreshCapabilitiesAndCalendars()
+        if (granted) {
+            viewModel.setRemindersMasterEnabled(true)
+            feedbackBanner = "已开启通知权限，智能课前与次日提醒已生效"
+        } else {
+            feedbackBanner = "未授予通知权限，提醒将暂停；其余功能不受影响"
+        }
+    }
+
+    val settings = state.userSettings
+    val caps = state.capabilities
 
     Column(
         modifier = Modifier
@@ -102,7 +169,7 @@ fun SettingsScreen(
                 color = glassColors.textPrimary
             )
             Text(
-                text = "学期、作息、外观与课表数据",
+                text = "学期、日历联动、智能提醒与液态玻璃外观",
                 style = MaterialTheme.typography.labelMedium,
                 color = glassColors.textSecondary
             )
@@ -183,7 +250,7 @@ fun SettingsScreen(
             // 2. Schedule Data Import
             SettingsGlassGroup(title = "课表数据") {
                 Text(
-                    text = "支持在内置浏览器中登录教务系统导出 Excel 并自动接管解析，或离线导入本地 .xlsx / .xls 文件。日常完全离线运行，不保存账号密码。",
+                    text = "支持教务系统全自动同步导出 Excel 并解析，或离线导入本地 .xlsx / .xls 文件。日常完全离线运行，不保存账号密码。",
                     style = MaterialTheme.typography.bodySmall,
                     color = glassColors.textSecondary
                 )
@@ -207,7 +274,360 @@ fun SettingsScreen(
                 )
             }
 
-            // 3. Appearance & Liquid Glass Controls
+            // 3. V1.2 System Calendar Integration
+            SettingsGlassGroup(title = "系统日历联动") {
+                SettingsGlassSwitchRow(
+                    title = "读取系统日历日程",
+                    subtitle = if (caps.hasCalendarRead) {
+                        "已授权 · 在「今日日程」统一展示个人安排并检测时间冲突"
+                    } else {
+                        "授权后可在应用内查看本地、厂商及同步账户中的个人日程"
+                    },
+                    checked = settings.calendarReadEnabled && caps.hasCalendarRead,
+                    onCheckedChange = { enable ->
+                        if (enable && !caps.hasCalendarRead) {
+                            readCalendarPermLauncher.launch(Manifest.permission.READ_CALENDAR)
+                        } else {
+                            viewModel.setCalendarReadEnabled(enable)
+                        }
+                    }
+                )
+
+                if (settings.calendarReadEnabled && caps.hasCalendarRead) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    val readDesc = if (settings.selectedReadCalendarIds.isEmpty()) {
+                        "全部可见日历（${caps.calendars.count { !it.isDedicatedAppCalendar }} 个）"
+                    } else {
+                        "已选 ${settings.selectedReadCalendarIds.size} 个日历账户"
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("参与同步的读取日历", style = MaterialTheme.typography.bodySmall, color = glassColors.textSecondary)
+                            Text(readDesc, style = MaterialTheme.typography.bodyMedium, color = glassColors.textPrimary)
+                        }
+                        LiquidGlassChip(
+                            text = "选择来源",
+                            selected = true,
+                            onClick = {
+                                viewModel.refreshCapabilitiesAndCalendars()
+                                showReadCalendarsDialog = true
+                            }
+                        )
+                    }
+                }
+
+                LiquidGlassDivider(modifier = Modifier.padding(vertical = 10.dp))
+
+                SettingsGlassSwitchRow(
+                    title = "将课程写入系统日历",
+                    subtitle = "优先创建独立「我的课表」本地日历，仅管理本应用创建的事件，绝不改动其他应用日程",
+                    checked = settings.calendarWriteEnabled && caps.hasCalendarWrite,
+                    onCheckedChange = { enable ->
+                        if (enable && (!caps.hasCalendarRead || !caps.hasCalendarWrite)) {
+                            writeCalendarPermLauncher.launch(
+                                arrayOf(Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR)
+                            )
+                        } else {
+                            viewModel.setCalendarWriteEnabled(enable)
+                        }
+                    }
+                )
+
+                if (settings.calendarWriteEnabled && caps.hasCalendarWrite) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    SettingsGlassSwitchRow(
+                        title = "课表变动后自动同步至系统日历",
+                        subtitle = "新增、调课、删除或重新导入课表时自动更新对应日历事件",
+                        checked = settings.calendarAutoSyncEnabled,
+                        onCheckedChange = { viewModel.setCalendarAutoSyncEnabled(it) }
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    val targetName = caps.calendars.firstOrNull { it.id == settings.targetWriteCalendarId }?.displayName
+                        ?: "我的课表（独立本地日历）"
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("课程写入目标日历", style = MaterialTheme.typography.bodySmall, color = glassColors.textSecondary)
+                            Text(targetName, style = MaterialTheme.typography.bodyMedium, color = glassColors.textPrimary)
+                        }
+                        LiquidGlassChip(
+                            text = "更换目标",
+                            onClick = {
+                                viewModel.refreshCapabilitiesAndCalendars()
+                                showTargetCalendarDialog = true
+                            }
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        LiquidGlassButton(
+                            text = if (caps.isSyncingCalendar) "同步中…" else "立即同步课表",
+                            icon = Icons.Rounded.Sync,
+                            primary = true,
+                            enabled = !caps.isSyncingCalendar,
+                            height = 40.dp,
+                            onClick = {
+                                viewModel.syncCoursesToCalendarNow { msg -> feedbackBanner = msg }
+                            },
+                            modifier = Modifier.weight(1.3f)
+                        )
+                        LiquidGlassButton(
+                            text = "清理事件",
+                            icon = Icons.Rounded.DeleteSweep,
+                            primary = false,
+                            enabled = !caps.isSyncingCalendar,
+                            height = 40.dp,
+                            onClick = {
+                                viewModel.clearAppCalendarEvents { msg -> feedbackBanner = msg }
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+
+            // 4. V1.2 Smart Reminders & Humanistic Care
+            SettingsGlassGroup(title = "智能提醒与人文关怀") {
+                SettingsGlassSwitchRow(
+                    title = "智能提醒总开关",
+                    subtitle = if (caps.hasNotificationPermission) {
+                        "通知权限已就绪" + if (caps.canExactAlarm) " · 支持精确到点提醒" else " · 当前为节能闹钟模式"
+                    } else {
+                        "点击开启将申请系统通知权限"
+                    },
+                    checked = settings.remindersMasterEnabled,
+                    onCheckedChange = { enable ->
+                        if (enable && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !caps.hasNotificationPermission) {
+                            notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        } else {
+                            viewModel.setRemindersMasterEnabled(enable)
+                        }
+                    }
+                )
+
+                if (settings.remindersMasterEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !caps.canExactAlarm) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "如需分钟级精准课前提醒，可开启系统精确闹钟权限",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = glassColors.textSecondary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        LiquidGlassChip(
+                            text = "去授权",
+                            leadingIcon = Icons.Rounded.Alarm,
+                            onClick = {
+                                runCatching {
+                                    context.startActivity(
+                                        Intent(
+                                            Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+                                            Uri.parse("package:${context.packageName}")
+                                        )
+                                    )
+                                }
+                            }
+                        )
+                    }
+                }
+
+                if (settings.remindersMasterEnabled) {
+                    LiquidGlassDivider(modifier = Modifier.padding(vertical = 10.dp))
+
+                    // Next-day evening briefing
+                    SettingsGlassSwitchRow(
+                        title = "次日安排概览提醒",
+                        subtitle = "每晚 ${settings.nextDayReminderTimeText} 汇总明日课程、早八、日程与冲突",
+                        checked = settings.nextDayReminderEnabled,
+                        onCheckedChange = { viewModel.setNextDayReminderEnabled(it) }
+                    )
+                    if (settings.nextDayReminderEnabled) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("提醒时间", style = MaterialTheme.typography.bodySmall, color = glassColors.textSecondary)
+                            LiquidGlassChip(
+                                text = settings.nextDayReminderTimeText,
+                                leadingIcon = Icons.Rounded.Schedule,
+                                selected = true,
+                                onClick = {
+                                    val h = settings.nextDayReminderMinuteOfDay / 60
+                                    val m = settings.nextDayReminderMinuteOfDay % 60
+                                    TimePickerDialog(
+                                        context,
+                                        { _, pickedH, pickedM ->
+                                            viewModel.setNextDayReminderTime(pickedH, pickedM)
+                                            feedbackBanner = "次日提醒时间已设为 %02d:%02d".format(pickedH, pickedM)
+                                        },
+                                        h, m, true
+                                    ).show()
+                                }
+                            )
+                        }
+                    }
+
+                    LiquidGlassDivider(modifier = Modifier.padding(vertical = 10.dp))
+
+                    // Pre-class reminder
+                    SettingsGlassSwitchRow(
+                        title = "课前提醒",
+                        subtitle = "提前 ${settings.preClassLeadMinutes} 分钟提醒课程名称、时间与教室",
+                        checked = settings.preClassReminderEnabled,
+                        onCheckedChange = { viewModel.setPreClassReminderEnabled(it) }
+                    )
+                    if (settings.preClassReminderEnabled) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf(5, 10, 15, 20, 30, 45).forEach { mins ->
+                                LiquidGlassChip(
+                                    text = "${mins}分",
+                                    selected = settings.preClassLeadMinutes == mins,
+                                    onClick = { viewModel.setPreClassLeadMinutes(mins) }
+                                )
+                            }
+                        }
+                    }
+
+                    LiquidGlassDivider(modifier = Modifier.padding(vertical = 10.dp))
+
+                    SettingsGlassSwitchRow(
+                        title = "个人日程提醒",
+                        subtitle = "针对系统日历中读取的个人定时日程提前提醒",
+                        checked = settings.personalEventReminderEnabled,
+                        onCheckedChange = { viewModel.setPersonalEventReminderEnabled(it) }
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    SettingsGlassSwitchRow(
+                        title = "无课日与假期提醒",
+                        subtitle = "依据真实课表、补课与确认假期发送轻松或返课提醒",
+                        checked = settings.noClassDayReminderEnabled,
+                        onCheckedChange = { viewModel.setNoClassDayReminderEnabled(it) }
+                    )
+
+                    LiquidGlassDivider(modifier = Modifier.padding(vertical = 10.dp))
+
+                    Text("文化日历与人文关怀", style = MaterialTheme.typography.labelLarge, color = glassColors.textPrimary)
+                    Spacer(modifier = Modifier.height(6.dp))
+                    SettingsGlassSwitchRow(
+                        title = "中国节日与纪念日",
+                        subtitle = "法定节日、农历传统节日及庄重纪念日（严肃表达）",
+                        checked = settings.chineseFestivalReminderEnabled,
+                        onCheckedChange = { viewModel.setChineseFestivalReminderEnabled(it) }
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    SettingsGlassSwitchRow(
+                        title = "国际常用节日",
+                        subtitle = "情人节、母亲节、父亲节、万圣节、平安夜、圣诞节",
+                        checked = settings.internationalFestivalReminderEnabled,
+                        onCheckedChange = { viewModel.setInternationalFestivalReminderEnabled(it) }
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    SettingsGlassSwitchRow(
+                        title = "二十四节气",
+                        subtitle = "按天文节气精准推送与展示节气问候",
+                        checked = settings.solarTermReminderEnabled,
+                        onCheckedChange = { viewModel.setSolarTermReminderEnabled(it) }
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    SettingsGlassSwitchRow(
+                        title = "情感化人文关怀文案",
+                        subtitle = "本地原创多套温暖文案，关闭后切换为简洁事实风格",
+                        checked = settings.careCopyEnabled,
+                        onCheckedChange = { viewModel.setCareCopyEnabled(it) }
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    SettingsGlassSwitchRow(
+                        title = "节日轻氛围装饰",
+                        subtitle = "节日期间在日程顶部展示轻微克制的视觉点缀",
+                        checked = settings.festivalDecorationEnabled,
+                        onCheckedChange = { viewModel.setFestivalDecorationEnabled(it) }
+                    )
+
+                    LiquidGlassDivider(modifier = Modifier.padding(vertical = 10.dp))
+
+                    SettingsGlassSwitchRow(
+                        title = "勿扰时间段",
+                        subtitle = if (settings.quietHoursEnabled) {
+                            "${settings.quietStartText} – ${settings.quietEndText} 期间静默不打扰"
+                        } else {
+                            "开启后可在夜间休息时段屏蔽提醒通知"
+                        },
+                        checked = settings.quietHoursEnabled,
+                        onCheckedChange = { viewModel.setQuietHoursEnabled(it) }
+                    )
+                    if (settings.quietHoursEnabled) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            LiquidGlassChip(
+                                text = "开始 ${settings.quietStartText}",
+                                onClick = {
+                                    val h = settings.quietStartMinuteOfDay / 60
+                                    val m = settings.quietStartMinuteOfDay % 60
+                                    TimePickerDialog(
+                                        context,
+                                        { _, ph, pm ->
+                                            viewModel.setQuietHoursRange(ph * 60 + pm, settings.quietEndMinuteOfDay)
+                                        },
+                                        h, m, true
+                                    ).show()
+                                }
+                            )
+                            LiquidGlassChip(
+                                text = "结束 ${settings.quietEndText}",
+                                onClick = {
+                                    val h = settings.quietEndMinuteOfDay / 60
+                                    val m = settings.quietEndMinuteOfDay % 60
+                                    TimePickerDialog(
+                                        context,
+                                        { _, ph, pm ->
+                                            viewModel.setQuietHoursRange(settings.quietStartMinuteOfDay, ph * 60 + pm)
+                                        },
+                                        h, m, true
+                                    ).show()
+                                }
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+                    LiquidGlassButton(
+                        text = "发送次日提醒预览通知",
+                        icon = Icons.Rounded.NotificationsActive,
+                        primary = false,
+                        height = 42.dp,
+                        onClick = {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !caps.hasNotificationPermission) {
+                                notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            } else {
+                                viewModel.sendPreviewNextDayNotification { msg -> feedbackBanner = msg }
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+
+            // 5. Appearance & Liquid Glass Controls
             SettingsGlassGroup(title = "外观与液态玻璃") {
                 Text(
                     text = "主题模式",
@@ -217,7 +637,7 @@ fun SettingsScreen(
                 Spacer(modifier = Modifier.height(8.dp))
                 LiquidGlassSegmentedControl(
                     items = ThemeMode.entries,
-                    selectedItem = state.userSettings.themeMode,
+                    selectedItem = settings.themeMode,
                     labelProvider = { it.label },
                     onSelect = { viewModel.setThemeMode(it) }
                 )
@@ -240,7 +660,7 @@ fun SettingsScreen(
                 Spacer(modifier = Modifier.height(8.dp))
                 LiquidGlassSegmentedControl(
                     items = GlassEffectMode.entries,
-                    selectedItem = state.userSettings.glassEffectMode,
+                    selectedItem = settings.glassEffectMode,
                     labelProvider = { it.label },
                     onSelect = { viewModel.setGlassEffectMode(it) }
                 )
@@ -249,44 +669,21 @@ fun SettingsScreen(
                 LiquidGlassDivider()
                 Spacer(modifier = Modifier.height(8.dp))
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "显示非本周课程",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.Medium,
-                            color = glassColors.textPrimary
-                        )
-                        Text(
-                            text = "在周课表上淡化展示其他周次的课程",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = glassColors.textSecondary
-                        )
-                    }
-                    Switch(
-                        checked = state.userSettings.showNonCurrentWeek,
-                        onCheckedChange = { viewModel.setShowNonCurrentWeek(it) },
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = glassColors.onAccentFill,
-                            checkedTrackColor = glassColors.accentFillStart,
-                            uncheckedThumbColor = glassColors.textSecondary,
-                            uncheckedTrackColor = glassColors.chipFillBottom
-                        )
-                    )
-                }
+                SettingsGlassSwitchRow(
+                    title = "显示非本周课程",
+                    subtitle = "在周课表上淡化展示其他周次的课程",
+                    checked = settings.showNonCurrentWeek,
+                    onCheckedChange = { viewModel.setShowNonCurrentWeek(it) }
+                )
             }
 
-            // 4. About & Privacy
+            // 6. About & Privacy
             SettingsGlassGroup(title = "关于与隐私") {
                 SettingsGlassInfoRow("应用名称", "我的课表")
                 LiquidGlassDivider(modifier = Modifier.padding(vertical = 6.dp))
-                SettingsGlassInfoRow("当前版本", "v${BuildConfig.VERSION_NAME} · Liquid Glass")
+                SettingsGlassInfoRow("当前版本", "v${BuildConfig.VERSION_NAME} · 智慧日程与关怀")
                 LiquidGlassDivider(modifier = Modifier.padding(vertical = 6.dp))
-                SettingsGlassInfoRow("数据存储", "本地 Room 离线优先 · 不记录凭据")
+                SettingsGlassInfoRow("数据安全", "全本地计算 · 无云端上传与广告统计")
             }
 
             Spacer(
@@ -297,7 +694,192 @@ fun SettingsScreen(
         }
     }
 
-    // Semester Edit Glass Dialog
+    // Dialog: Select System Calendars to Read
+    if (showReadCalendarsDialog) {
+        val selectable = caps.calendars.filter { !it.isDedicatedAppCalendar }
+        var selectedIds by remember(settings.selectedReadCalendarIds, selectable) {
+            mutableStateOf(
+                if (settings.selectedReadCalendarIds.isEmpty()) {
+                    selectable.map { it.id }.toSet()
+                } else {
+                    settings.selectedReadCalendarIds
+                }
+            )
+        }
+        LiquidGlassDialog(
+            onDismissRequest = { showReadCalendarsDialog = false },
+            title = {
+                Text("选择读取的系统日历", style = MaterialTheme.typography.titleMedium, color = glassColors.textPrimary)
+            },
+            content = {
+                if (selectable.isEmpty()) {
+                    Text("未在系统日历数据库中发现其他日历账户。", style = MaterialTheme.typography.bodySmall, color = glassColors.textSecondary)
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(260.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        selectable.forEach { cal ->
+                            val checked = cal.id in selectedIds
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable {
+                                        selectedIds = if (checked) selectedIds - cal.id else selectedIds + cal.id
+                                    }
+                                    .padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Checkbox(
+                                    checked = checked,
+                                    onCheckedChange = { isCh ->
+                                        selectedIds = if (isCh) selectedIds + cal.id else selectedIds - cal.id
+                                    },
+                                    colors = CheckboxDefaults.colors(checkedColor = glassColors.accent)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(cal.displayName, style = MaterialTheme.typography.bodyMedium, color = glassColors.textPrimary)
+                                    val meta = buildString {
+                                        append(cal.accountName.ifBlank { "本地日历" })
+                                        if (cal.isHolidayCalendar) append(" · 节假日")
+                                    }
+                                    Text(meta, style = MaterialTheme.typography.labelSmall, color = glassColors.textSecondary)
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            actions = {
+                LiquidGlassButton(
+                    text = "取消",
+                    primary = false,
+                    height = 38.dp,
+                    onClick = { showReadCalendarsDialog = false }
+                )
+                LiquidGlassButton(
+                    text = "保存",
+                    primary = true,
+                    height = 38.dp,
+                    onClick = {
+                        val toSave = if (selectedIds.size == selectable.size) emptySet() else selectedIds
+                        viewModel.setSelectedReadCalendarIds(toSave)
+                        showReadCalendarsDialog = false
+                        feedbackBanner = "已更新参与读取的系统日历来源"
+                    }
+                )
+            }
+        )
+    }
+
+    // Dialog: Select Target System Calendar for Course Writing (with explicit cloud-sync privacy notice)
+    if (showTargetCalendarDialog) {
+        val writable = caps.calendars.filter { it.isWritable }
+        var pickedId by remember(settings.targetWriteCalendarId) { mutableStateOf(settings.targetWriteCalendarId) }
+        val pickedAccount = writable.firstOrNull { it.id == pickedId }
+
+        LiquidGlassDialog(
+            onDismissRequest = { showTargetCalendarDialog = false },
+            title = {
+                Text("选择课程写入目标日历", style = MaterialTheme.typography.titleMedium, color = glassColors.textPrimary)
+            },
+            content = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(270.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { pickedId = -1L }
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RadioButton(
+                            selected = pickedId <= 0L,
+                            onClick = { pickedId = -1L },
+                            colors = RadioButtonDefaults.colors(selectedColor = glassColors.accent)
+                        )
+                        Column {
+                            Text("我的课表（推荐 · 独立本地日历）", style = MaterialTheme.typography.bodyMedium, color = glassColors.textPrimary)
+                            Text("纯本地隔离存储，便于统一管理与清理", style = MaterialTheme.typography.labelSmall, color = glassColors.textSecondary)
+                        }
+                    }
+
+                    writable.filter { !it.isDedicatedAppCalendar }.forEach { cal ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { pickedId = cal.id }
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RadioButton(
+                                selected = pickedId == cal.id,
+                                onClick = { pickedId = cal.id },
+                                colors = RadioButtonDefaults.colors(selectedColor = glassColors.accent)
+                            )
+                            Column {
+                                Text(cal.displayName, style = MaterialTheme.typography.bodyMedium, color = glassColors.textPrimary)
+                                Text(
+                                    text = if (cal.isCloudSynced) "${cal.accountName} · 云同步账户" else "${cal.accountName.ifBlank { "本机" }} · 本地日历",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (cal.isCloudSynced) glassColors.error else glassColors.textSecondary
+                                )
+                            }
+                        }
+                    }
+
+                    if (pickedAccount != null && pickedAccount.isCloudSynced) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        LiquidGlassSurface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(14.dp),
+                            style = GlassSurfaceStyle.ERROR_SOFT,
+                            elevation = 0.dp,
+                            contentPadding = PaddingValues(10.dp)
+                        ) {
+                            Text(
+                                text = "隐私提示：所选日历属于云同步账户（${pickedAccount.accountName}），写入的课程可能会通过该账户自动同步至对应云端日历服务。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = glassColors.error
+                            )
+                        }
+                    }
+                }
+            },
+            actions = {
+                LiquidGlassButton(
+                    text = "取消",
+                    primary = false,
+                    height = 38.dp,
+                    onClick = { showTargetCalendarDialog = false }
+                )
+                LiquidGlassButton(
+                    text = "确定并保存",
+                    icon = Icons.Rounded.EventAvailable,
+                    primary = true,
+                    height = 38.dp,
+                    onClick = {
+                        viewModel.setTargetWriteCalendarId(pickedId)
+                        showTargetCalendarDialog = false
+                        feedbackBanner = "已更新目标写入日历，点击「立即同步课表」即可应用"
+                    }
+                )
+            }
+        )
+    }
+
+    // Semester Edit Glass Dialog (preserved from V1.1)
     if (showSemesterDialog && state.semester != null) {
         val sem = state.semester!!
         var name by remember(sem) { mutableStateOf(sem.name) }
@@ -427,7 +1009,7 @@ fun SettingsScreen(
         )
     }
 
-    // Time Slots Edit Glass Dialog
+    // Time Slots Edit Glass Dialog (preserved from V1.1)
     if (showTimeSlotsDialog && state.semester != null) {
         val semesterId = state.semester!!.id
         val editableSlots = remember(state.timeSlots) {
@@ -575,6 +1157,49 @@ fun SettingsScreen(
                     }
                 )
             }
+        )
+    }
+}
+
+@Composable
+private fun SettingsGlassSwitchRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    val glassColors = LocalLiquidGlassColors.current
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 10.dp)
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                color = glassColors.textPrimary
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = glassColors.textSecondary
+            )
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = glassColors.onAccentFill,
+                checkedTrackColor = glassColors.accentFillStart,
+                uncheckedThumbColor = glassColors.textSecondary,
+                uncheckedTrackColor = glassColors.chipFillBottom
+            )
         )
     }
 }

@@ -1,6 +1,6 @@
-# 我的课表（MyCampusSchedule V1.1 · Liquid Glass）
+# 我的课表（MyCampusSchedule V1.2 · 智慧日程与人文关怀）
 
-一款面向**长沙工业学院**学生的原生离线优先 Android 课表应用，采用 **Kotlin + Jetpack Compose + 自研 Liquid Glass 设计系统 + Room + DataStore** 独立构建。
+一款面向**长沙工业学院**学生的原生离线优先 Android 课表与校园生活助手应用，采用 **Kotlin + Jetpack Compose + 自研 Liquid Glass 设计系统 + Room + DataStore + CalendarContract + WorkManager** 独立构建。
 
 ## 项目起源与致谢
 
@@ -14,36 +14,40 @@
 
 感谢原项目作者的开发工作，为本项目提供了宝贵的思路与参考。
 
-## 核心特性（V1.1）
+## 核心特性（V1.2）
 
-- **原创 Liquid Glass 液态玻璃视觉体系**：
-  - 统一的光感浅色（Glacial Sky）与深色（Midnight Aurora）主题及 12 套低饱和度玻璃态课程配色；
-  - 支持 Android 12+（API 31+）硬件实时背景模糊（悬浮胶囊导航栏实时模糊下方滚动课表）、多层光学高光描边与细腻折射，同时在旧系统/低内存/省电模式下自动降级为轻盈多层玻璃材质（并支持在设置页手动切换「智能适配 / 通透模糊 / 轻盈省电」）；
-  - 悬浮式胶囊顶部周切换条与底部液态玻璃导航栏，完美适配边到边安全区域与返回手势。
-- **离线优先、按需在线同步**：日常完全离线、零账号注册、无广告与统计 SDK；保留已真机验证通过的内置浏览器教务系统认证/手动导出 Excel 自动接管流程，并永久保留本地 SAF `.xlsx` / `.xls` 离线导入。
-- **周课表视图（默认首页）**：
-  - 完整展示星期一至星期日及学校实际作息节次与上下课时间；
-  - 自动合并连续多节课程；
-  - 自动计算当前教学周，支持上一周/下一周/教学周网格快速跳转及一键「回到本周」；
-  - 完整支持单周、双周、连续周次与任意不连续周次（64 位 `weekMask` 位掩码）；
-  - 节次冲突与部分重叠课程自动分列展示并给出冲突标识，点击详情页可切换查看冲突课程。
-- **非破坏性课程管理**：
-  - 支持新增、编辑、删除课程（名称、教师、地点、星期、起止节次、周次可视化多选、12 套低饱和度配色、备注）；
-  - 支持「仅修改/删除当前单周」或「修改/删除全部适用周次」；
-  - 导入课程与用户编辑补丁（`CourseOverrideEntity`）分离存储，支持一键还原导入原值，重导 Excel 不会静默冲掉手工调整。
-- **长沙工业学院教务 Excel 课表导入**：
-  - 基于 Android Storage Access Framework (SAF) 选择本地 `.xlsx` 或 `.xls` 文件，无需全盘存储权限；
-  - 适配长沙工业学院教务导出的 `xskb` 工作表（支持 `inlineStr` / `sharedStrings`、合并单元格、单格多门课程、连续节次自动合并、不连续与单双周表达式、备注行识别）；
-  - 导入前展示完整预览、异常警告与重复排课识别，支持「增量合并（跳过重复）」或「替换历史导入（保留手动课程）」，事务一次性提交。
-- **今日课程视图**：
-  - 按时间顺序展示当天课程，自动区分「已结束 / 进行中 / 下一节 / 未开始」，顶部突出展示正在上课或下一节课程。
+- **原创 Liquid Glass 液态玻璃视觉体系与弹性手势导航**：
+  - 中性乳白（浅色）与深黑烟灰（深色）液态玻璃主题、12 套低饱和度玻璃态课程配色；
+  - 悬浮式液态玻璃胶囊底部导航栏支持普通点击与连续横向拖动、弹簧形变吸附及细腻触觉反馈；
+  - 支持 Android 12+（API 31+）硬件实时背景模糊，低性能/省电场景支持「智能适配 / 通透模糊 / 轻盈省电」切换。
+- **教务系统全自动在线课表同步（V1.1.5 已验证）与本地 Excel 离线导入**：
+  - 日常完全离线、零账号注册、无广告与统计 SDK；
+  - 内置 WebView 保留学校官方身份认证、短信验证码与滑块验证原样展示，认证成功后同源核验会话、自动进入「我的课表」→ 打开「打印报表页面」→ 自动点击绿色 Excel 图标并配置「导出Excel设置」（`xlsx` + `不分页` + 取消公式 + 确认），自动接管下载并解析更新；永久保留手动辅助模式与 SAF 本地 `.xlsx` / `.xls` 离线导入。
+- **系统日历双向联动（V1.2 新增）**：
+  - 基于 Android 原生 `CalendarContract` 按需读取本地/厂商/账户系统日历（完整支持普通定时、全天、重复 RRULE 与跨日日程，支持多日历源勾选与 `ContentObserver` 实时刷新）；
+  - 支持将课程同步写入独立本地「我的课表」日历或用户指定日历（选择云同步账户日历时提供明确同步提示），依托 Room `calendar_event_mappings` 实现幂等增量更新与清理，绝不修改或删除其他应用创建的个人日程；
+  - 「今日日程」页面融合展示课程与个人日程，支持今天/明天/任意日期切换及课程与个人日程的时间冲突自动检测，周课表页面保持纯净清爽。
+- **智能提醒与文化日历（V1.2 新增）**：
+  - **次日安排概览提醒**（默认每晚 21:30，支持自定义时间）：基于真实单双周、单周调课/补课、个人日程与冲突情况动态汇总，区分早八、满课、轻松日、无课日、周末休息及已确认假期，绝不凭空将有补课的周末或节日判定为放假；
+  - **课前提醒**（默认提前 15 分钟，支持 5/10/15/20/30/45 分钟切换）、个人定时日程提醒与当日最后一节课结束关怀，课表修改/重导后自动重排，支持勿扰时间段、重复与过期通知防护及重启/跨日/时区变化自动恢复；
+  - **本地农历与节气节日引擎**：内置 1900–2100 年离线农历（含闰月与跨年）与二十四节气天文算法，收录中国法定节假日、传统节日、重要纪念日、国际常用节日及系统日历假期去重融合；庄重纪念日（如国家公祭日、烈士纪念日、九一八事变纪念日、清明节等）严格采用严肃、尊重的表达；
+  - **本地人文关怀文案系统**：覆盖 13 类大学生活场景的多套原创本地文案（零外部大模型 API、零网络依赖），支持一键切换为简洁事实风格，并提供可关闭的节日顶部轻氛围点缀。
+- **周课表视图（默认首页）与非破坏性课程管理**：
+  - 完整展示星期一至星期日及学校实际作息节次与上下课时间，自动合并连续多节课程；
+  - 64 位 `weekMask` 位掩码完整支持单双周与任意不连续周次，节次冲突自动分列展示；
+  - 支持单周/全部周次编辑与删除，导入课程与用户编辑补丁（`CourseOverrideEntity`）分离存储，支持一键还原。
 - **桌面小组件（小尺寸 & 中尺寸）**：
-  - 「下一节课（小）」展示当前/下一节课程；
-  - 「今日课表（中）」展示今日课程列表；
-  - 与主应用共享同一 Room 数据库，课程编辑/导入及跨日后自动刷新，点击直达对应页面或课程详情。
-- **个性化与深色模式**：
-  - 支持浅色、深色及跟随系统主题；
-  - 支持自定义学期名称、开学第一周周一日期、总周数及每节上下课时间。
+  - 「下一节课（小）」与「今日课表（中）」共享同一 Room 数据库，课程编辑/导入及跨日后自动刷新。
+
+## 权限与数据安全说明
+
+所有新权限均为**按需触发、单项拒绝不影响核心课表使用**：
+
+- `READ_CALENDAR` / `WRITE_CALENDAR`：仅在用户开启「读取系统日历日程」或「将课程写入系统日历」时申请；
+- `POST_NOTIFICATIONS`（Android 13+）：仅在用户开启智能提醒或测试通知预览时申请；
+- `SCHEDULE_EXACT_ALARM`（可选）：未授权时自动降级为节能闹钟模式；
+- `RECEIVE_BOOT_COMPLETED`：用于系统重启后自动恢复提醒与桌面小组件刷新。
+- 所有课表、个人日程与人文关怀文案均在设备本地计算，不上传至任何第三方服务器，不接入广告、统计或外部 AI 服务。
 
 ## 目录结构
 
@@ -52,22 +56,27 @@ app/
   src/main/java/com/personal/campus/schedule/
     data/
       local/
-        entity/       # Room 实体：Semester / Course / CourseSession / TimeSlot / CourseOverride
+        entity/       # Room v2 实体：Semester / Course / CourseSession / TimeSlot / CourseOverride / CalendarEventMapping
         dao/          # ScheduleDao
-        database/     # ScheduleDatabase
+        database/     # ScheduleDatabase（含 MIGRATION_1_2 非破坏性迁移）
+      calendar/       # SystemCalendarManager & CourseCalendarSyncPlanner（CalendarContract 读写与映射去重）
       importer/       # .xlsx / .xls 读取器与长沙工业学院课表解析器
-      preferences/    # DataStore 设置存储
-      repository/     # ScheduleRepository（事务写盘、非破坏性编辑、导入去重提交）
+      preferences/    # DataStore 设置存储（主题、日历联动、智能提醒、文化日历与勿扰配置）
+      repository/     # ScheduleRepository（事务写盘、非破坏性编辑、导入去重提交、日历映射维护）
     domain/
+      calendar/       # ChineseLunarCalendar（1900-2100 农历/闰月/二十四节气）& FestivalCatalog（节日目录与系统去重融合）
+      care/           # CareMessageEngine（13 类场景多套本地原创人文关怀文案与庄重纪念日语气控制）
       model/          # 领域模型与导入预览模型
-      usecase/        # WeekCalculator / ResolveWeekScheduleUseCase / ResolveTodayScheduleUseCase
+      usecase/        # WeekCalculator / ResolveWeekScheduleUseCase / ResolveTodayScheduleUseCase / ResolveDailyAgendaUseCase
+    reminder/         # ReminderSchedulePlanner / ReminderScheduler / ReminderReceiver / ReminderSyncWorker / ReminderNotificationHelper
     ui/
       schedule/       # 周课表页与课程详情/周选择器
-      today/          # 今日课程页
+      today/          # 今日统一日程页（课程 + 个人日程 + 冲突检测 + 农历/节日/节气问候）
       editor/         # 课程新增/编辑表单
       importer/       # SAF 文件选择与导入预览页
-      settings/       # 学期/作息/主题设置页
-      components/     # 统一 Liquid Glass 玻璃容器、胶囊按钮、分段控件与弹窗
+      sync/           # 教务系统在线同步 WebView、自动导航/润乾导出脚本与脱敏诊断日志
+      settings/       # 学期/作息/系统日历/智能提醒/液态玻璃设置页
+      components/     # 统一 Liquid Glass 玻璃容器、胶囊按钮、弹性拖动导航栏与弹窗
       theme/          # Liquid Glass 浅/深色配色、硬件模糊分级策略与低饱和度色板
     widget/           # 小/中尺寸桌面小组件与跨日刷新接收器
     util/             # WeekMaskUtils / DateTimeUtils

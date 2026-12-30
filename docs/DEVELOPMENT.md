@@ -28,9 +28,9 @@ Data Layer
 
 ---
 
-## 2. 数据库模型设计（Room v1）
+## 2. 数据库模型设计（Room v2，含 `MIGRATION_1_2` 非破坏性升级）
 
-数据库文件：`my_campus_schedule.db`，包含 5 张核心表（均启用外键级联删除 `ON DELETE CASCADE` 与必要索引，并导出 schema 至 `app/schemas/`）：
+数据库文件：`my_campus_schedule.db`，包含 6 张核心表（均启用外键级联删除 `ON DELETE CASCADE` 与必要索引，并导出 `1.json` / `2.json` schema 至 `app/schemas/`，禁止使用破坏性重建迁移）：
 
 | 实体 | 表名 | 关键字段与设计说明 |
 | --- | --- | --- |
@@ -39,6 +39,7 @@ Data Layer
 | `CourseSessionEntity` | `course_sessions` | `id`, `courseId` (FK), `dayOfWeek` (1..7), `startSection`, `endSection`, `location`, `weekMask` (`Long` 位掩码), `source` (`IMPORTED` / `MANUAL`) |
 | `TimeSlotEntity` | `time_slots` | `id`, `semesterId` (FK), `sectionNumber` (唯一索引), `startTime`, `endTime` |
 | `CourseOverrideEntity` | `course_overrides` | `id`, `targetSessionId` (FK), `targetWeek` (`Int?`, 唯一索引), `operation` (`MODIFY` / `DELETE`), `updatedData` (JSON 差量), `updatedAt` |
+| `CalendarEventMappingEntity` | `calendar_event_mappings` | `occurrenceKey` (PK：`semesterId:sessionId:yyyy-MM-dd`), `semesterId` (FK), `sessionId`, `occurrenceDate`, `calendarId`, `systemEventId`, `contentHash`, `updatedAt`（V1.2 新增，由 `MIGRATION_1_2` 创建） |
 
 ### 2.1 周次位掩码（`weekMask: Long`）
 
@@ -105,3 +106,26 @@ Data Layer
    - **就绪等待**：监听加载遮罩消失、学期选择器、课表网格与「打印」/导出控件均就绪后推进，不依赖盲目固定延迟。
    - **「打印」→ Excel 两阶段导出**：优先触发显式官方 Excel 导出或点击「打印」，再通过 `MutationObserver` + 新建 `iframe` `load` 监听识别下拉菜单、Layui/Bootstrap 弹窗、格式单选框或独立打印预览子页中的 Excel 导出项（自动排除 PDF/图片/取消按钮），由既有 `DownloadListener`（含弹窗 `tempWebView`）接管并交由 V1.0 `ScheduleImporter` 解析，临时文件 `finally` 强制清理。
 4. **安全提交与冲突保护**：`JwxtSyncStateMachine.evaluateSyncConfirmation()` 对**首次导入、学期变更（含中英文格式归一比对）、本地编辑覆盖记录、手动课程时间重叠、解析告警及数据完整性异常（空表或课程数锐减超 50%）**强制要求进入预览页人工确认；常规无冲突同步在 Room 事务内原子更新、刷新桌面小组件并自动关闭 WebView 展示更新摘要；任意自动化异常均安全降级至手动辅助模式或本地 Excel 导入，永不破坏已有课表。
+5. **润乾报表（Raqsoft）弹窗自动导出（V1.1.4–V1.1.5）**：在打开 Layui「打印报表页面」`/report/raqsoft/` 后等待课表渲染，自动定位无文字绿色 Excel 图标（`report1_saveAsExcel`），并在弹出的 EasyUI「导出Excel设置」弹窗中纯 DOM 切换 `xlsx` + `不分页` + 取消「是否导出公式」并点击「确定」，点击确认后才启动 12 秒下载超时保护。
+
+---
+
+## 7. V1.2 智慧日程、系统日历与人文关怀架构
+
+### 7.1 系统日历双向联动（`data/calendar/`）
+
+- **读取与全天时区校正（`SystemCalendarManager.queryEventsForDate`）**：查询 `CalendarContract.Instances` 时向前后各扩展 1 天窗口，并对 `allDay == 1` 事件统一按 `ZoneOffset.UTC` 午夜界线换算本地公历日期，避免 UTC+8 时区下全天事件跨日漂移；同时过滤掉 `calendar_event_mappings` 中本应用写入的事件及携带 `APP_EVENT_MARKER` 的事件，防止重复回显。
+- **实时变更感知**：`TodayViewModel` 在授权且开启读取时于 `CalendarContract.Events.CONTENT_URI` 注册 `ContentObserver`，外部日历变更后自动刷新统一日程。
+- **幂等写入与非破坏性隔离（`CourseCalendarSyncPlanner`）**：将学期内所有有效课程展开为单次出现记录并计算 `contentHash`，通过 diff 算法仅执行必要的 `INSERT / UPDATE / DELETE / MIGRATE_TARGET` 操作。写入优先在 `ACCOUNT_TYPE_LOCAL` 下创建独立「我的课表」本地日历；用户选择云同步账户日历时在 UI 明确提示账户同步风险；清除或同步过程**仅操作映射表记录的 `systemEventId`**，绝不触碰其他应用创建的日程。
+
+### 7.2 文化日历与本地人文关怀引擎（`domain/calendar/`、`domain/care/`）
+
+- **`ChineseLunarCalendar`**：内置 1900–2100 年农历大小月及闰月位表，支持公历↔农历精确互转（含闰月、除夕动态判断）与基于太阳黄经近似算法的二十四节气计算，支持未来多学年无硬编码持续运行。
+- **`FestivalCatalog`**：整合公历/农历中国传统节日、法定节日、重要纪念日、6 个国际常用节日与 24 节气，并与系统日历中可访问的节日/放假调休订阅去重合并；明确区分**节日日期、`休`（已确认放假）与 `班/补班`（调休上班）**。
+- **`CareMessageEngine`**：纯本地多套模板 + 按日期/场景确定性轮换（避免每日机械重复，零外部大模型 API），覆盖 13 类大学生活场景；对庄重纪念日（`isSolemn = true`，如国家公祭日、烈士纪念日、九一八事变纪念日、清明节、中元节）强制启用严肃、尊重文案并关闭娱乐化点缀；次日提醒严格以解析后的真实课程与调课/补课记录为准，永不仅凭周末或节日宣称放假。
+
+### 7.3 后台提醒调度与可靠性（`reminder/`）
+
+- **混合调度策略**：时间敏感提醒（课前、次日 21:30、个人定时日程、早间节日/节气合并问候、当日最后一节课结束）通过 `AlarmManager`（具备 `SCHEDULE_EXACT_ALARM` 时使用 `setExactAndAllowWhileIdle`，未授权时安全降级为 `setAndAllowWhileIdle`）；配合 `WorkManager`（`ReminderSyncWorker`，6 小时间隔周期对账）兜底，无常驻前台服务。
+- **触发时动态核验与防骚扰**：`ReminderReceiver` 触发时重新查询当前 Room 课表与系统日历（课程取消/调课后自动跳过过期提醒），通过 `ReminderSchedulePlanner` 执行勿扰时间段检查、同一事件去重及超过 45 分钟的过期通知拦截；并监听 `BOOT_COMPLETED`、`MY_PACKAGE_REPLACED`、`DATE_CHANGED`、`TIME_CHANGED`、`TIMEZONE_CHANGED` 与精确闹钟权限变更广播自动重建提醒队列。
+- **全链路联动**：在 `ScheduleApplication` 启动、`WeekScheduleViewModel` 增删改课及 `ImportViewModel` 导入提交后，统一刷新桌面小组件、重排提醒并在开启自动同步时异步同步系统日历。

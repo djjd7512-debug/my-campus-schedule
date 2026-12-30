@@ -15,6 +15,7 @@ import com.personal.campus.schedule.data.importer.SyncDiagnosticLog
 import com.personal.campus.schedule.data.repository.ImportCommitSummary
 import com.personal.campus.schedule.domain.model.ImportMode
 import com.personal.campus.schedule.domain.model.ImportPreviewResult
+import com.personal.campus.schedule.reminder.ReminderScheduler
 import com.personal.campus.schedule.util.DateTimeUtils
 import com.personal.campus.schedule.widget.WidgetUpdateHelper
 import kotlinx.coroutines.Dispatchers
@@ -328,6 +329,7 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
             )
             JwxtExcelDownloader.cleanupTempDir(app.cacheDir)
             WidgetUpdateHelper.refreshAllWidgets(app)
+            ReminderScheduler.rescheduleAllAsync(app, triggerAutoCalendarSync = true)
             val msg = if (autoMode == ImportMode.REPLACE_IMPORTED_KEEP_MANUAL) {
                 "课表自动同步完成：已更新 ${annotated.candidates.size} 条排课（保留个人手动课程）"
             } else {
@@ -414,6 +416,7 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
                 )
                 JwxtExcelDownloader.cleanupTempDir(app.cacheDir)
                 WidgetUpdateHelper.refreshAllWidgets(app)
+                ReminderScheduler.rescheduleAllAsync(app, triggerAutoCalendarSync = true)
                 val msg = "导入成功：新增 ${summary.insertedCount} 条排课，跳过重复 ${summary.skippedDuplicateCount} 条"
                 _uiState.update {
                     it.copy(

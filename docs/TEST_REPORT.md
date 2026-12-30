@@ -280,3 +280,38 @@ gradle testDebugUnitTest --rerun-tasks --console=plain \
 | Release 构建、LintVital 与隐私审计 | **PASS** | `app-release.apk` **1,848,809 B（1.76 MB）**，0 编译告警，0 Lint 错误，131 条目，`PrivacyBadCount=0` |
 | 模拟器覆盖安装烟雾测试 | **PASS** | `adb install -r` 覆盖安装成功，冷启动正常（`FatalLogcatLength=0`） |
 | 真机线上弹窗确认到回写完整闭环 | **⏳ 待真机实测** | 请在真机覆盖安装 `v1.1.5` Release APK 验证「导出Excel设置」自动确认及本地课表自动更新闭环 |
+
+---
+
+## 13. V1.2.0 智慧日程、系统日历联动、智能提醒与人文关怀验收（已执行并通过）
+
+在完整保留 V1.1.5 全自动教务同步、Liquid Glass 液态玻璃界面与弹性拖动导航栏、Excel 解析器、桌面小组件及现有 Room 数据库数据的基础上，升级至 `versionCode=7 / versionName=1.2.0`（Room 数据库 `v1 → v2` 非破坏性迁移 `MIGRATION_1_2`）。
+
+### 13.1 自动化与模拟器实测验证矩阵
+
+| 类别 | 检查项 | 结果 | 实测详情 |
+| --- | --- | --- | --- |
+| JVM 单元测试 | 中国传统节日、农历闰月与跨年公历转换（2024–2030） | **PASS** | `V12SmartAgendaAndCareTest` 验证 2024–2030 春节、2025 闰六月、2028 闰五月、大小月除夕（腊廿九/腊三十）及公农历往返互转全精确 |
+| JVM 单元测试 | 二十四节气、移动节日、系统日历去重融合与庄重纪念日语气 | **PASS** | 验证 2025–2029 清明/夏至/冬至/立春、母亲节/父亲节移动日期、系统日历「休/补班」合并去重，以及国家公祭日/烈士纪念日/九一八事变纪念日/清明节严格禁用娱乐化祝福 |
+| JVM 单元测试 | 单双周、单周调课/删除与补课对次日提醒的影响 | **PASS** | 验证单周补课覆盖周六时绝不误判为周末放假，验证单周停课后次日提醒切换为无课关怀，验证已确认放假无课日触发假期提醒 |
+| JVM 单元测试 | 课程与个人日程冲突检测 | **PASS** | `ResolveDailyAgendaUseCase` 精准检出 timed 个人事件与课程重叠区间，正确隔离不冲突事件与全天事件 |
+| JVM 单元测试 | 系统日历写入幂等去重与目标日历迁移 | **PASS** | `CourseCalendarSyncPlanner` 相同课表二次同步 `inserts=0, updates=0, deletes=0`；修改教室仅精准更新对应事件；切换目标日历生成迁移任务且仅操作本应用映射记录 |
+| JVM 单元测试 | 提醒勿扰时段、去重、过期拦截与取消重排 | **PASS** | `ReminderSchedulePlanner` 验证跨午夜勿扰窗口（23:00–07:00）、相同 `dedupKey` 去重、超过 45 分钟过期通知拦截及课程删除后下一次提醒取消 |
+| JVM 单元测试 | V1.0 / V1.1.5 原有核心功能全量回归 | **PASS (33/33)** | 27 项原有测试（含双份真实 `.xlsx` 样本 34/35 节排课与教务全自动导出契约）+ 6 项 V1.2 测试全部通过 |
+| 模拟器仪器测试 | 系统 `CalendarContract` 真实读写、RRULE 重复事件、全天时区与外应用日程隔离 | **PASS** | `V12CalendarAndReminderInstrumentedTest` 在 Android 15 模拟器验证本地日历创建、重复事件展开、全天 UTC 边界、课程写入幂等性（二次同步 `inserted=0, updated=0`）及清除课程后外部日程零损伤 |
+| 模拟器仪器测试 | 真实通知渠道创建、通知派发、去重防重与闹钟重排 | **PASS** | 在模拟器验证 4 个通知渠道、`NotificationManagerCompat` 派发与同键去重及 `AlarmManager` + `WorkManager` 重排 |
+| 模拟器仪器测试 | V1.1.5 教务 WebView 全自动同步全量回归 | **PASS (12/12)** | 全部 10 项 `JwxtWebViewAutomationTest` + 2 项 V1.2 仪器测试零失败、零跳过 |
+| 覆盖安装与迁移 | `v1.1.5 (Room v1)` 直接覆盖安装 `v1.2.0 (Room v2)` | **PASS** | `adb install -r` 覆盖安装成功，签名指纹一致，17 门已有课程经 `MIGRATION_1_2` 完整保留，`FatalErrorCount=0` |
+| 后台调度验证 | 闹钟注册、周期对账与重启恢复配置 | **PASS** | `dumpsys alarm` 确认已注册 `ACTION_REMINDER_PRE_CLASS`、`ACTION_REMINDER_LAST_CLASS`、`ACTION_REMINDER_NEXT_DAY`、`ACTION_REMINDER_FESTIVAL`；`dumpsys jobscheduler` 确认 `WorkManager` 周期任务在线；Manifest 已注册 `BOOT_COMPLETED` / `MY_PACKAGE_REPLACED` / `DATE_CHANGED` / `TIME_CHANGED` / `TIMEZONE_CHANGED` |
+| 权限拒绝与撤销降级 | 撤销 `POST_NOTIFICATIONS`、`READ_CALENDAR`、`WRITE_CALENDAR` 后冷启与全页切换 | **PASS** | 三项权限全部撤销后冷启动并切换周课表/今日日程/设置页，`PermRevokedFatalCount=0`，周课表与核心课程展示完全不受影响 |
+| 视觉与主题实测 | 浅色模式 / 深色模式 / 节日氛围 / 冲突高亮 / 真实系统通知栏 | **PASS** | 在 `emulator-5554` 实拍验证今日统一日程（问候、农历、冲突卡片、全天与定时个人日程）、2027-01-01 元旦轻氛围卡片、分组式设置页及下拉系统通知栏（浅/深色清晰可读，无文字重叠与截断） |
+| Release 构建与隐私审计 | `lintVitalRelease` + `assembleRelease` + APK 条目审计 | **PASS** | `app-release.apk` **2,001,423 B（1.91 MB）**，137 个 ZIP 条目，0 编译告警，0 LintVital 错误，`PrivacyBadCount=0` |
+
+### 13.2 待真机验证项目（模拟器无法充分覆盖）
+
+以下能力受模拟器环境限制，需在真实 Android 手机上进一步观察确认，本报告明确不虚报通过：
+
+- [ ] **⏳ 待真机实测 — 国产 ROM 后台保活与省电策略**：ColorOS / HyperOS / MIUI / OriginOS / HarmonyOS / MagicOS 等厂商系统的电池优化、自启动白名单与锁屏冻结机制下，跨夜 21:30 次日提醒、早八课前提醒及重启恢复的实际准时率。
+- [ ] **⏳ 待真机实测 — 厂商系统日历与云同步账户兼容性**：真实手机上厂商自带日历（含内置中国法定节假日/调休订阅源、本地日历及 Google/小米/OPPO/华为/CalDAV 云同步日历）的读写兼容性与节日订阅字段差异。
+- [ ] **⏳ 待真机实测 — 多日连续真实运行稳定性**：跨越工作日、补课周末、法定节假日及系统时区/日期变更后的长期提醒准时率与电量消耗表现。
+- [ ] **⏳ 待真机实测 — 真实教务账号线上同步回归**：在真实手机使用本人学校账号验证 `v1.2.0` 覆盖安装后教务全自动同步及同步后自动触发提醒重排/系统日历增量更新闭环。

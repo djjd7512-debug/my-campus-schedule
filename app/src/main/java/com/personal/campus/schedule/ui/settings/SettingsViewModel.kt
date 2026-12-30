@@ -4,13 +4,20 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.personal.campus.schedule.ScheduleApplication
+import com.personal.campus.schedule.data.calendar.SystemCalendarAccount
+import com.personal.campus.schedule.data.calendar.SystemCalendarManager
 import com.personal.campus.schedule.data.local.entity.SemesterEntity
 import com.personal.campus.schedule.data.local.entity.TimeSlotEntity
 import com.personal.campus.schedule.data.preferences.UserSettings
+import com.personal.campus.schedule.domain.care.CareMessageEngine
 import com.personal.campus.schedule.domain.model.GlassEffectMode
 import com.personal.campus.schedule.domain.model.ThemeMode
+import com.personal.campus.schedule.domain.usecase.ResolveDailyAgendaUseCase
+import com.personal.campus.schedule.reminder.ReminderNotificationHelper
+import com.personal.campus.schedule.reminder.ReminderScheduler
 import com.personal.campus.schedule.widget.WidgetUpdateHelper
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -18,11 +25,22 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.time.LocalDate
+
+data class RuntimeCapabilityStatus(
+    val hasCalendarRead: Boolean = false,
+    val hasCalendarWrite: Boolean = false,
+    val hasNotificationPermission: Boolean = false,
+    val canExactAlarm: Boolean = true,
+    val calendars: List<SystemCalendarAccount> = emptyList(),
+    val isSyncingCalendar: Boolean = false
+)
 
 data class SettingsUiState(
     val semester: SemesterEntity? = null,
     val timeSlots: List<TimeSlotEntity> = emptyList(),
-    val userSettings: UserSettings = UserSettings()
+    val userSettings: UserSettings = UserSettings(),
+    val capabilities: RuntimeCapabilityStatus = RuntimeCapabilityStatus()
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -32,9 +50,12 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     private val repository = app.repository
     private val preferences = app.preferences
 
+    private val capabilitiesFlow = MutableStateFlow(RuntimeCapabilityStatus())
+
     init {
         viewModelScope.launch {
             repository.ensureInitialized()
+            refreshCapabilitiesAndCalendars()
         }
     }
 
@@ -45,12 +66,14 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     val uiState: StateFlow<SettingsUiState> = combine(
         repository.activeSemesterFlow,
         timeSlotsFlow,
-        preferences.settingsFlow
-    ) { semester, slots, settings ->
+        preferences.settingsFlow,
+        capabilitiesFlow
+    ) { semester, slots, settings, caps ->
         SettingsUiState(
             semester = semester,
             timeSlots = slots,
-            userSettings = settings
+            userSettings = settings,
+            capabilities = caps
         )
     }.stateIn(
         scope = viewModelScope,
@@ -58,11 +81,29 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         initialValue = SettingsUiState()
     )
 
+    fun refreshCapabilitiesAndCalendars() {
+        viewModelScope.launch {
+            val read = SystemCalendarManager.hasReadPermission(app)
+            val write = SystemCalendarManager.hasWritePermission(app)
+            val notif = ReminderNotificationHelper.hasNotificationPermission(app)
+            val exact = ReminderScheduler.canScheduleExactAlarms(app)
+            val calendars = if (read) SystemCalendarManager.listCalendars(app) else emptyList()
+            capabilitiesFlow.value = capabilitiesFlow.value.copy(
+                hasCalendarRead = read,
+                hasCalendarWrite = write,
+                hasNotificationPermission = notif,
+                canExactAlarm = exact,
+                calendars = calendars
+            )
+        }
+    }
+
     fun saveSemester(name: String, startDateIso: String, totalWeeks: Int, onSaved: () -> Unit = {}) {
         val semesterId = uiState.value.semester?.id ?: return
         viewModelScope.launch {
             repository.updateSemesterConfig(semesterId, name, startDateIso, totalWeeks)
             WidgetUpdateHelper.refreshAllWidgets(app)
+            ReminderScheduler.rescheduleAllAsync(app, triggerAutoCalendarSync = true)
             onSaved()
         }
     }
@@ -72,6 +113,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             repository.updateTimeSlots(semesterId, slots)
             WidgetUpdateHelper.refreshAllWidgets(app)
+            ReminderScheduler.rescheduleAllAsync(app, triggerAutoCalendarSync = true)
             onSaved()
         }
     }
@@ -81,25 +123,222 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             repository.resetTimeSlotsToDefault(semesterId)
             WidgetUpdateHelper.refreshAllWidgets(app)
+            ReminderScheduler.rescheduleAllAsync(app, triggerAutoCalendarSync = true)
             onSaved()
         }
     }
 
     fun setThemeMode(mode: ThemeMode) {
-        viewModelScope.launch {
-            preferences.setThemeMode(mode)
-        }
+        viewModelScope.launch { preferences.setThemeMode(mode) }
     }
 
     fun setShowNonCurrentWeek(enabled: Boolean) {
-        viewModelScope.launch {
-            preferences.setShowNonCurrentWeek(enabled)
-        }
+        viewModelScope.launch { preferences.setShowNonCurrentWeek(enabled) }
     }
 
     fun setGlassEffectMode(mode: GlassEffectMode) {
+        viewModelScope.launch { preferences.setGlassEffectMode(mode) }
+    }
+
+    // --- System Calendar Settings ---
+
+    fun setCalendarReadEnabled(enabled: Boolean) {
         viewModelScope.launch {
-            preferences.setGlassEffectMode(mode)
+            preferences.setCalendarReadEnabled(enabled)
+            refreshCapabilitiesAndCalendars()
+            ReminderScheduler.rescheduleAllAsync(app)
+        }
+    }
+
+    fun setCalendarWriteEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferences.setCalendarWriteEnabled(enabled)
+            refreshCapabilitiesAndCalendars()
+        }
+    }
+
+    fun setCalendarAutoSyncEnabled(enabled: Boolean) {
+        viewModelScope.launch { preferences.setCalendarAutoSyncEnabled(enabled) }
+    }
+
+    fun setSelectedReadCalendarIds(ids: Set<Long>) {
+        viewModelScope.launch {
+            preferences.setSelectedReadCalendarIds(ids)
+            ReminderScheduler.rescheduleAllAsync(app)
+        }
+    }
+
+    fun setTargetWriteCalendarId(calendarId: Long) {
+        viewModelScope.launch {
+            preferences.setTargetWriteCalendarId(calendarId)
+        }
+    }
+
+    fun syncCoursesToCalendarNow(onResult: (String) -> Unit) {
+        viewModelScope.launch {
+            capabilitiesFlow.value = capabilitiesFlow.value.copy(isSyncingCalendar = true)
+            try {
+                val settings = preferences.getSnapshot()
+                val report = SystemCalendarManager.syncCoursesToSystemCalendar(
+                    context = app,
+                    repository = repository,
+                    preferredTargetCalendarId = settings.targetWriteCalendarId
+                )
+                if (report.success && report.targetCalendarId > 0L && settings.targetWriteCalendarId <= 0L) {
+                    preferences.setTargetWriteCalendarId(report.targetCalendarId)
+                }
+                refreshCapabilitiesAndCalendars()
+                onResult(report.message)
+            } finally {
+                capabilitiesFlow.value = capabilitiesFlow.value.copy(isSyncingCalendar = false)
+            }
+        }
+    }
+
+    fun clearAppCalendarEvents(onResult: (String) -> Unit) {
+        viewModelScope.launch {
+            capabilitiesFlow.value = capabilitiesFlow.value.copy(isSyncingCalendar = true)
+            try {
+                val removed = SystemCalendarManager.clearAppSyncedEvents(app, repository)
+                onResult("已清理本应用同步的 $removed 条课程日历事件（其他应用日程不受影响）")
+            } finally {
+                capabilitiesFlow.value = capabilitiesFlow.value.copy(isSyncingCalendar = false)
+            }
+        }
+    }
+
+    // --- Smart Reminders & Care Settings ---
+
+    fun setRemindersMasterEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferences.setRemindersMasterEnabled(enabled)
+            ReminderScheduler.rescheduleAllAsync(app)
+        }
+    }
+
+    fun setNextDayReminderEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferences.setNextDayReminderEnabled(enabled)
+            ReminderScheduler.rescheduleAllAsync(app)
+        }
+    }
+
+    fun setNextDayReminderTime(hour: Int, minute: Int) {
+        viewModelScope.launch {
+            preferences.setNextDayReminderMinuteOfDay(hour * 60 + minute)
+            ReminderScheduler.rescheduleAllAsync(app)
+        }
+    }
+
+    fun setPreClassReminderEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferences.setPreClassReminderEnabled(enabled)
+            ReminderScheduler.rescheduleAllAsync(app)
+        }
+    }
+
+    fun setPreClassLeadMinutes(minutes: Int) {
+        viewModelScope.launch {
+            preferences.setPreClassLeadMinutes(minutes)
+            ReminderScheduler.rescheduleAllAsync(app)
+        }
+    }
+
+    fun setPersonalEventReminderEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferences.setPersonalEventReminderEnabled(enabled)
+            ReminderScheduler.rescheduleAllAsync(app)
+        }
+    }
+
+    fun setNoClassDayReminderEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferences.setNoClassDayReminderEnabled(enabled)
+            ReminderScheduler.rescheduleAllAsync(app)
+        }
+    }
+
+    fun setChineseFestivalReminderEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferences.setChineseFestivalReminderEnabled(enabled)
+            ReminderScheduler.rescheduleAllAsync(app)
+        }
+    }
+
+    fun setInternationalFestivalReminderEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferences.setInternationalFestivalReminderEnabled(enabled)
+            ReminderScheduler.rescheduleAllAsync(app)
+        }
+    }
+
+    fun setSolarTermReminderEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferences.setSolarTermReminderEnabled(enabled)
+            ReminderScheduler.rescheduleAllAsync(app)
+        }
+    }
+
+    fun setCareCopyEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferences.setCareCopyEnabled(enabled)
+            ReminderScheduler.rescheduleAllAsync(app)
+        }
+    }
+
+    fun setFestivalDecorationEnabled(enabled: Boolean) {
+        viewModelScope.launch { preferences.setFestivalDecorationEnabled(enabled) }
+    }
+
+    fun setQuietHoursEnabled(enabled: Boolean) {
+        viewModelScope.launch { preferences.setQuietHoursEnabled(enabled) }
+    }
+
+    fun setQuietHoursRange(startMinute: Int, endMinute: Int) {
+        viewModelScope.launch { preferences.setQuietHoursRange(startMinute, endMinute) }
+    }
+
+    fun sendPreviewNextDayNotification(onResult: (String) -> Unit) {
+        viewModelScope.launch {
+            if (!ReminderNotificationHelper.hasNotificationPermission(app)) {
+                onResult("未授予通知权限，无法发送测试提醒（其他功能仍可正常使用）")
+                return@launch
+            }
+            val settings = preferences.getSnapshot()
+            val today = LocalDate.now()
+            val tomorrow = today.plusDays(1)
+            val semester = repository.ensureInitialized()
+            val courses = repository.getCoursesSnapshot(semester.id)
+            val sessions = repository.getSessionsSnapshot(semester.id)
+            val overrides = repository.getOverridesSnapshot(semester.id)
+            val slots = repository.getTimeSlotsSnapshot(semester.id)
+            val ownIds = repository.getAllMappedSystemEventIds()
+            val canCal = settings.calendarReadEnabled && SystemCalendarManager.hasReadPermission(app)
+            val todayEvs = if (canCal) {
+                SystemCalendarManager.queryEventsForDate(app, today, settings.selectedReadCalendarIds, ownIds)
+            } else emptyList()
+            val tomorrowEvs = if (canCal) {
+                SystemCalendarManager.queryEventsForDate(app, tomorrow, settings.selectedReadCalendarIds, ownIds)
+            } else emptyList()
+
+            val uc = ResolveDailyAgendaUseCase()
+            val todayAgenda = uc.execute(semester, courses, sessions, overrides, slots, todayEvs, today)
+            val tomorrowAgenda = uc.execute(semester, courses, sessions, overrides, slots, tomorrowEvs, tomorrow)
+            val msg = CareMessageEngine.buildNextDayBriefing(todayAgenda, tomorrowAgenda, settings.careCopyEnabled)
+
+            val posted = ReminderNotificationHelper.postReminderIfAllowed(
+                context = app,
+                settings = settings,
+                channelId = ReminderNotificationHelper.CHANNEL_NEXT_DAY,
+                notificationId = ReminderNotificationHelper.NOTIF_ID_TEST_PREVIEW,
+                title = msg.title,
+                body = msg.body,
+                dedupSlot = "preview_test",
+                dedupKey = "preview_${System.currentTimeMillis()}",
+                scheduledTriggerMillis = System.currentTimeMillis(),
+                bypassQuietHours = true
+            )
+            onResult(if (posted) "已发送次日安排通知预览，请下拉通知栏查看" else "通知发送失败，请检查系统通知开关")
         }
     }
 }
