@@ -1109,12 +1109,35 @@ fun JwxtSyncScreen(
                                     exportDownloadPending = false
                                     exportSubstepText = "已打开打印报表页面，等待课表渲染并定位 Excel 图标…"
                                 }
+                                "clicked_report_excel" -> {
+                                    // Do NOT start download timeout yet: Raqsoft opens 「导出Excel设置」 dialog first
+                                    exportDownloadPending = false
+                                    exportSubstepText = "已点击报表 Excel 图标，等待「导出Excel设置」弹窗…"
+                                }
+                                "excel_settings_dialog_detected" -> {
+                                    exportDownloadPending = false
+                                    exportSubstepText = "已检测到「导出Excel设置」弹窗，正在选择 xlsx 与不分页…"
+                                }
+                                "excel_settings_configured" -> {
+                                    exportDownloadPending = false
+                                    exportSubstepText = "已选定 xlsx + 不分页（不导出公式），正在确认导出…"
+                                }
+                                "clicked_excel_settings_confirm" -> {
+                                    // Requirement: start the file download timeout timer ONLY after clicking 「确定」!
+                                    exportDownloadPending = true
+                                    exportSubstepText = "已点击「确定」触发 xlsx 导出，等待课表文件下载…"
+                                }
+                                "excel_settings_not_found" -> {
+                                    // Either direct download already in flight or dialog structure changed; wait briefly via download timer
+                                    exportDownloadPending = true
+                                    exportSubstepText = "未检测到导出设置弹窗，等待直接下载响应…"
+                                }
                                 "clicked_subpage_export_menu" -> {
                                     exportSubstepText = "已点击打印页「导出」入口，正在定位 Excel 选项…"
                                 }
-                                "clicked_report_excel", "clicked_print_excel", "clicked_subpage_excel" -> {
+                                "clicked_print_excel", "clicked_subpage_excel" -> {
                                     exportDownloadPending = true
-                                    exportSubstepText = "已点击报表 Excel 导出图标，等待课表文件下载…"
+                                    exportSubstepText = "已触发官方 Excel 导出，等待课表文件下载…"
                                 }
                                 "direct_excel_no_modal" -> {
                                     // Direct button did not open any report modal and no download arrived within 12s

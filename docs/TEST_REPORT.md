@@ -254,3 +254,29 @@ gradle testDebugUnitTest --rerun-tasks --console=plain \
 | Release 构建、LintVital 与隐私审计 | **PASS** | `app-release.apk` **1,848,809 B（1.76 MB）**，0 编译告警，0 Lint 错误，131 条目，`PrivacyBadCount=0` |
 | 模拟器覆盖安装烟雾测试 | **PASS** | `adb install -r` 覆盖安装成功，冷启动正常（`FatalLogcatLength=0`） |
 | 真机线上润乾报表自动点击下载闭环 | **⏳ 待真机实测** | 请在真机覆盖安装 `v1.1.4` Release APK 验证最后一次自动点击绿色 Excel 图标并回写本地课表的完整闭环 |
+
+---
+
+## 12. V1.1.5 润乾报表「导出Excel设置」弹窗全自动配置与确认验收（已执行并通过）
+
+基于真机实测截图与日志（已于 2.27 秒内全自动完成会话核验 → 点击 `queryKbForXsd` → 课表就绪 → 弹出「打印报表页面」→ 自动点击绿色 Excel 图标 `matchBy=onclick tag=a score=150` → 弹出「导出Excel设置」弹窗），新增 Stage 3 弹窗自动化并升级至 `versionCode=6 / versionName=1.1.5`（登录、导航、下载解析与液态玻璃 UI 均保持不变）：
+
+### 12.1 弹窗自动配置要点
+
+1. **接续监听「导出Excel设置」弹窗**：点击润乾报表绿色 Excel 图标后不再提前启动 12s 下载超时计时器，继续通过 `MutationObserver` 与递归同源 `iframe`（深度上限扩至 6）定位标题含「导出Excel设置」的 EasyUI/模态弹窗容器。
+2. **纯 DOM 精准操控单选框、复选框与确认按钮（零固定坐标）**：
+   - 导出格式：主动从默认 `xls` 切换至 `xlsx`（兼容 `label[for]`、包裹 `<label>`、紧邻文本节点及分格 `<td>` 布局，匹配 `xlsx` / `2007`）。
+   - 分页方式：确认选中「不分页」（若初始为「分页」则主动切回）。
+   - 是否导出公式：确保保持未勾选（若被勾选则主动取消）。
+   - 确定按钮：匹配弹窗内「确定」（含 EasyUI `.l-btn` / `span.l-btn-text`），严格排除「取消」。
+3. **精准计时与全阶段脱敏日志**：记录 `excel_settings_dialog_detected` → `excel_settings_configured` → `clicked_excel_settings_confirm`，**仅在点击「确定」后**才将 `exportDownloadPending` 置为 `true` 启动 12 秒下载超时计时器。
+
+### 12.2 验证结果
+
+| 检查项 | 结果 | 详情 |
+| --- | --- | --- |
+| JVM 全量单元测试 | **PASS (27/27)** | 含双份真实 `.xlsx` 样本回归与「导出Excel设置」脚本契约校验 |
+| 模拟器真内核 Chromium WebView 测试（`connectedDebugAndroidTest`） | **PASS (10/10)** | 原有 8 项全部通过 + 新增 2 项「导出Excel设置」弹窗测试：① 复现真机截图 EasyUI `.panel.window` + `.l-btn`（默认 `xls` + `不分页` + 公式未勾选），断言切至 `xlsx` 并点击「确定」后成功导出解析；② 极端初态（`xls` + `分页` + 公式已勾选 + 分格 `<td>` 标签），断言全部纠正为 `xlsx` + `不分页` + 公式未勾选后成功导出解析 |
+| Release 构建、LintVital 与隐私审计 | **PASS** | `app-release.apk` **1,848,809 B（1.76 MB）**，0 编译告警，0 Lint 错误，131 条目，`PrivacyBadCount=0` |
+| 模拟器覆盖安装烟雾测试 | **PASS** | `adb install -r` 覆盖安装成功，冷启动正常（`FatalLogcatLength=0`） |
+| 真机线上弹窗确认到回写完整闭环 | **⏳ 待真机实测** | 请在真机覆盖安装 `v1.1.5` Release APK 验证「导出Excel设置」自动确认及本地课表自动更新闭环 |

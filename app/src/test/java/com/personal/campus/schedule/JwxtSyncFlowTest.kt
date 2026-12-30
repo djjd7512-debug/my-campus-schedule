@@ -369,6 +369,7 @@ class JwxtSyncFlowTest {
         assertTrue("Locate script must ignore /admin dashboard mini-timetable without sem control", locateJs.contains("isDashboardHomeDoc"))
         assertTrue("Subpage export script must support generic export dropdown -> Excel", subpageJs.contains("clicked_subpage_export_menu"))
         assertTrue("Export script must support Raqsoft report iframe Excel icon detection", printJs.contains("raqsoft") && printJs.contains("saveasexcel") && printJs.contains("clicked_report_excel"))
+        assertTrue("Export script must support 导出Excel设置 dialog with xlsx, 不分页, formula unchecked and 确定", printJs.contains("导出Excel设置") && printJs.contains("不分页") && printJs.contains("clicked_excel_settings_confirm"))
         assertTrue("Export script must support format radio/select dialogs", printJs.contains("trySelectExcelFormatAndConfirm"))
     }
 

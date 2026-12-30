@@ -42,7 +42,7 @@ object JwxtAutoSyncScripts {
             var list = [];
             var visited = [];
             function walk(doc, iframeEl, depth) {
-                if (!doc || depth > 4) return;
+                if (!doc || depth > 6) return;
                 if (visited.indexOf(doc) !== -1) return;
                 visited.push(doc);
                 list.push({ doc: doc, iframeEl: iframeEl || null, depth: depth });
@@ -770,11 +770,14 @@ object JwxtAutoSyncScripts {
             var hoverRetryTimer = null;
             var genericExportSettleTimer = null;
             var reportSettleTimer = null;
+            var settingsDialogTimer = null;
             var preClickNodes = [];
             var preClickDocs = [];
             var stage1ClickedEl = null;
             var stage1WasDirectExcel = false;
             var reportFrameReported = false;
+            var waitingExcelSettingsDialog = false;
+            var excelSettingsDialogReported = false;
             var clickedGenericExportEl = null;
             var selectedFormatAlready = false;
 
@@ -787,6 +790,7 @@ object JwxtAutoSyncScripts {
                 if (hoverRetryTimer) { clearTimeout(hoverRetryTimer); hoverRetryTimer = null; }
                 if (genericExportSettleTimer) { clearTimeout(genericExportSettleTimer); genericExportSettleTimer = null; }
                 if (reportSettleTimer) { clearTimeout(reportSettleTimer); reportSettleTimer = null; }
+                if (settingsDialogTimer) { clearTimeout(settingsDialogTimer); settingsDialogTimer = null; }
             }
             registerCleanup($runId, cleanup);
 
@@ -1022,6 +1026,231 @@ object JwxtAutoSyncScripts {
                     ' exCls=' + hasExcelCls;
             }
 
+            function getInputAdjacentLabel(inp, scopeRoot) {
+                if (!inp) return '';
+                try {
+                    if (inp.labels && inp.labels.length > 0) {
+                        var lt = normText(inp.labels[0].innerText || inp.labels[0].textContent || '');
+                        if (lt) return lt;
+                    }
+                } catch (e) {}
+                try {
+                    if (inp.id && scopeRoot && scopeRoot.querySelector) {
+                        var escapedId = String(inp.id).replace(/"/g, '\\"');
+                        var lblFor = scopeRoot.querySelector('label[for="' + escapedId + '"]');
+                        if (lblFor) {
+                            var ft = normText(lblFor.innerText || lblFor.textContent || '');
+                            if (ft) return ft;
+                        }
+                    }
+                } catch (e) {}
+                try {
+                    if (inp.closest) {
+                        var wrapLbl = inp.closest('label');
+                        if (wrapLbl) {
+                            var wt = normText(wrapLbl.innerText || wrapLbl.textContent || '');
+                            if (wt) return wt;
+                        }
+                    }
+                } catch (e) {}
+                try {
+                    var sib = inp.nextSibling;
+                    var guard = 0;
+                    while (sib && guard < 4) {
+                        guard++;
+                        if (sib.nodeType === 3) {
+                            var nt = normText(sib.nodeValue || '');
+                            if (nt) return nt;
+                        } else if (sib.nodeType === 1) {
+                            var st = normText(sib.innerText || sib.textContent || '');
+                            if (st && st.length <= 24) return st;
+                            break;
+                        }
+                        sib = sib.nextSibling;
+                    }
+                } catch (e) {}
+                try {
+                    var p = inp.parentElement;
+                    if (p && p.querySelectorAll && p.querySelectorAll('input').length === 1) {
+                        var pt = normText(p.innerText || p.textContent || '');
+                        if (pt && pt.length <= 30) return pt;
+                        if (!pt && p.nextElementSibling && (!p.nextElementSibling.querySelector || !p.nextElementSibling.querySelector('input'))) {
+                            var pnt = normText(p.nextElementSibling.innerText || p.nextElementSibling.textContent || '');
+                            if (pnt && pnt.length <= 24) return pnt;
+                        }
+                    }
+                } catch (e) {}
+                return '';
+            }
+
+            function setToggleInputState(inp, desiredChecked) {
+                if (!inp) return false;
+                try {
+                    if (Boolean(inp.checked) !== Boolean(desiredChecked)) {
+                        try { inp.click(); } catch (e) {}
+                        if (Boolean(inp.checked) !== Boolean(desiredChecked)) {
+                            inp.checked = Boolean(desiredChecked);
+                            try { inp.dispatchEvent(new Event('input', { bubbles: true })); } catch (e) {}
+                            try { inp.dispatchEvent(new Event('change', { bubbles: true })); } catch (e) {}
+                        }
+                    }
+                } catch (e) {}
+                return Boolean(inp.checked) === Boolean(desiredChecked);
+            }
+
+            function findRaqsoftExcelSettingsDialog(docs) {
+                var bestDialog = null;
+                var bestArea = Number.MAX_SAFE_INTEGER;
+                var selectors = '.window, .panel.window, .messager-window, .easyui-dialog, .dialog, .layui-layer, .aui_outer, .modal, [role="dialog"], div';
+                for (var d = 0; d < docs.length; d++) {
+                    var doc = docs[d];
+                    try {
+                        var candidates = doc.querySelectorAll(selectors);
+                        for (var i = 0; i < candidates.length; i++) {
+                            var el = candidates[i];
+                            if (!isElementVisible(el)) continue;
+                            var txt = normText(el.innerText || '');
+                            if (!txt || txt.length > 600) continue;
+                            var hasTitle = txt.indexOf('导出Excel设置') !== -1 || txt.indexOf('导出excel设置') !== -1;
+                            var hasCoreOptions = (txt.indexOf('请选择导出格式') !== -1 || txt.indexOf('xlsx') !== -1) &&
+                                (txt.indexOf('不分页') !== -1 || txt.indexOf('请选择分页方式') !== -1) &&
+                                txt.indexOf('确定') !== -1;
+                            if (!hasTitle && !hasCoreOptions) continue;
+                            var radios = el.querySelectorAll('input[type="radio"]');
+                            if (radios.length < 2) continue;
+                            var r = el.getBoundingClientRect();
+                            var area = r.width * r.height;
+                            if (area > 0 && area < bestArea) {
+                                bestArea = area;
+                                bestDialog = el;
+                            }
+                        }
+                    } catch (e) {}
+                }
+                return bestDialog;
+            }
+
+            function findDialogConfirmButton(dialog) {
+                if (!dialog) return null;
+                var best = null;
+                var bestScore = 0;
+                try {
+                    var nodes = dialog.querySelectorAll(
+                        'a.l-btn, .dialog-button a, .messager-button a, .layui-layer-btn0, button, a, input[type="button"], input[type="submit"], [role="button"], span.l-btn-text, span[onclick], div[onclick]'
+                    );
+                    for (var i = 0; i < nodes.length; i++) {
+                        var el = nodes[i];
+                        if (!isElementVisible(el)) continue;
+                        var lbl = getElementLabel(el);
+                        if (!lbl || lbl.length > 10) continue;
+                        if (/取消|关闭|返回/.test(lbl)) continue;
+                        if (!/^(确定|确认|确定导出|确认导出)$/.test(lbl)) continue;
+                        var target = el;
+                        if (el.closest) {
+                            var btnWrap = el.closest('a.l-btn, button, a, [role="button"]');
+                            if (btnWrap && dialog.contains(btnWrap) && isElementVisible(btnWrap)) {
+                                target = btnWrap;
+                            }
+                        }
+                        var tag = (target.tagName || '').toLowerCase();
+                        var sc = (lbl === '确定' ? 100 : 90) + ((tag === 'a' || tag === 'button' || tag === 'input') ? 10 : 0);
+                        if (sc > bestScore) {
+                            bestScore = sc;
+                            best = target;
+                        }
+                    }
+                } catch (e) {}
+                return best;
+            }
+
+            function processExcelSettingsDialog(docs) {
+                var dialog = findRaqsoftExcelSettingsDialog(docs);
+                if (!dialog) return false;
+
+                var radios = dialog.querySelectorAll('input[type="radio"]');
+                var checkboxes = dialog.querySelectorAll('input[type="checkbox"]');
+                var xlsxRadio = null;
+                var unpagedRadio = null;
+                var formulaCheckbox = null;
+
+                for (var i = 0; i < radios.length; i++) {
+                    var r = radios[i];
+                    if (!isElementVisible(r)) continue;
+                    var lbl = getInputAdjacentLabel(r, dialog).toLowerCase();
+                    var valId = (String(r.value || '') + ' ' + String(r.id || '')).toLowerCase();
+                    if (!xlsxRadio && (lbl === 'xlsx' || /(?:^|\s)xlsx(?:\s|$)|\.xlsx|2007/.test(lbl) || /xlsx|2007/.test(valId))) {
+                        xlsxRadio = r;
+                    }
+                    if (!unpagedRadio && (lbl === '不分页' || lbl.indexOf('不分页') !== -1)) {
+                        unpagedRadio = r;
+                    }
+                }
+
+                for (var c = 0; c < checkboxes.length; c++) {
+                    var cb = checkboxes[c];
+                    if (!isElementVisible(cb)) continue;
+                    var cbLbl = getInputAdjacentLabel(cb, dialog).toLowerCase();
+                    var cbValId = (String(cb.value || '') + ' ' + String(cb.id || '') + ' ' + String(cb.name || '')).toLowerCase();
+                    if (cbLbl.indexOf('公式') !== -1 || cbValId.indexOf('formula') !== -1 || cbValId.indexOf('gs') !== -1) {
+                        formulaCheckbox = cb;
+                        break;
+                    }
+                }
+
+                var confirmBtn = findDialogConfirmButton(dialog);
+                if (!excelSettingsDialogReported) {
+                    excelSettingsDialogReported = true;
+                    reportStep(
+                        'excel_settings_dialog_detected',
+                        'radios=' + radios.length +
+                            ' xlsx=' + Boolean(xlsxRadio) +
+                            ' unpaged=' + Boolean(unpagedRadio) +
+                            ' formula=' + Boolean(formulaCheckbox) +
+                            ' confirm=' + Boolean(confirmBtn)
+                    );
+                }
+
+                if (!xlsxRadio || !unpagedRadio || !confirmBtn) {
+                    return false;
+                }
+
+                var xlsxOk = setToggleInputState(xlsxRadio, true);
+                var unpagedOk = setToggleInputState(unpagedRadio, true);
+                var formulaUncheckedOk = formulaCheckbox ? setToggleInputState(formulaCheckbox, false) : true;
+
+                reportStep(
+                    'excel_settings_configured',
+                    'format=xlsx(ok=' + xlsxOk + ') paging=unpaged(ok=' + unpagedOk + ') formula=unchecked(ok=' + formulaUncheckedOk + ')'
+                );
+
+                activateElement(confirmBtn);
+                finishStep(
+                    'clicked_excel_settings_confirm',
+                    'tag=' + (confirmBtn.tagName || '').toLowerCase() +
+                        ' xlsx=' + xlsxOk +
+                        ' unpaged=' + unpagedOk +
+                        ' formulaUnchecked=' + formulaUncheckedOk +
+                        ' frames=' + docs.length
+                );
+                return true;
+            }
+
+            function startExcelSettingsDialogWatcher(timeoutMs) {
+                waitingExcelSettingsDialog = true;
+                if (deadlineTimer) { clearTimeout(deadlineTimer); deadlineTimer = null; }
+                if (hoverRetryTimer) { clearTimeout(hoverRetryTimer); hoverRetryTimer = null; }
+                settingsDialogTimer = setTimeout(function() {
+                    if (!finished && isActiveRun($runId)) {
+                        var docs = collectSameOriginDocs(document);
+                        if (!processExcelSettingsDialog(docs)) {
+                            finishStep('excel_settings_not_found', 'frames=' + docs.length + ' detected=' + excelSettingsDialogReported);
+                        }
+                    }
+                }, timeoutMs);
+                // Scan immediately and keep MutationObserver watching all docs/iframes
+                scanStage2();
+            }
+
             function isInsideOverlayContainer(el) {
                 if (!el || !el.closest) return false;
                 return Boolean(el.closest(
@@ -1235,6 +1464,13 @@ object JwxtAutoSyncScripts {
                 attachStage2Observers(docs);
                 if (hasBlockingLoader(docs)) return;
 
+                // Stage 3: After clicking Raqsoft green Excel icon, wait for 「导出Excel设置」 dialog,
+                // configure xlsx + 不分页 + formula unchecked, and click 「确定」
+                if (waitingExcelSettingsDialog) {
+                    processExcelSettingsDialog(docs);
+                    return;
+                }
+
                 // Priority 1: Check for Raqsoft / Print Report iframe (e.g. 「打印报表页面」 modal hosting /report/raqsoft/...)
                 var reportMetas = [];
                 for (var m = 0; m < docMetas.length; m++) {
@@ -1264,7 +1500,7 @@ object JwxtAutoSyncScripts {
                     if (anyReportRendered && bestReportIcon) {
                         if (reportSettleTimer) clearTimeout(reportSettleTimer);
                         reportSettleTimer = setTimeout(function() {
-                            if (finished || !isActiveRun($runId)) return;
+                            if (finished || waitingExcelSettingsDialog || !isActiveRun($runId)) return;
                             var latestMetas = collectSameOriginDocsWithMeta(document).filter(isReportFrameMeta);
                             var latestRendered = false;
                             var finalIcon = null;
@@ -1279,7 +1515,7 @@ object JwxtAutoSyncScripts {
                             }
                             if (latestRendered && finalIcon) {
                                 clickReportIconElement(finalIcon);
-                                finishStep(
+                                reportStep(
                                     'clicked_report_excel',
                                     'matchBy=' + finalIcon.matchBy +
                                         ' tag=' + finalIcon.tag +
@@ -1288,6 +1524,9 @@ object JwxtAutoSyncScripts {
                                         ' hasImg=' + finalIcon.hasImg +
                                         ' frames=' + collectSameOriginDocs(document).length
                                 );
+                                // Keep observers alive for Stage 3: Raqsoft opens 「导出Excel设置」 dialog
+                                // (if it triggers a direct download instead, Android DownloadListener cancels us immediately)
+                                startExcelSettingsDialogWatcher(8000);
                             }
                         }, 280);
                         return;
@@ -1348,7 +1587,8 @@ object JwxtAutoSyncScripts {
                                 var lastIcon = findReportExcelIcon(reportMetas[r].doc);
                                 if (lastIcon) {
                                     clickReportIconElement(lastIcon);
-                                    finishStep('clicked_report_excel', 'mode=deadline-icon matchBy=' + lastIcon.matchBy + ' tag=' + lastIcon.tag + ' frames=' + allDocs.length);
+                                    reportStep('clicked_report_excel', 'mode=deadline-icon matchBy=' + lastIcon.matchBy + ' tag=' + lastIcon.tag + ' frames=' + allDocs.length);
+                                    startExcelSettingsDialogWatcher(8000);
                                     return;
                                 }
                             }

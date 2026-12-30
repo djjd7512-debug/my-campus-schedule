@@ -720,6 +720,227 @@ class JwxtWebViewAutomationTest {
         assertEquals("高等数学", result.preview!!.candidates[0].name)
     }
 
+    @Test
+    fun raqsoftExcelSettingsDialogSwitchesToXlsxKeepsUnpagedNoFormulaAndConfirms() {
+        val xlsxBase64 = Base64.encodeToString(buildSyntheticXlsx(), Base64.NO_WRAP)
+
+        // Exact reproduction of real phone screenshot:
+        // Clicking green Excel icon opens EasyUI dialog 「导出Excel设置 -- 教务管理系统」 with:
+        // - xls (default checked) vs xlsx
+        // - 不分页 (default checked) vs 分页
+        // - 是否导出公式 (unchecked)
+        // - EasyUI .l-btn 「确定」 & 「取消」
+        val scheduleHtml = """
+            <!DOCTYPE html>
+            <html><head><meta charset="utf-8"><title>个人课表</title></head>
+            <body>
+              <select id="xnxq"><option value="2026-2027-1">2026-2027学年第1学期</option></select>
+              <button type="button" id="btnPrintReport" onclick="dckb()">打印</button>
+              <table><tr><th>节次</th><th>星期一</th><th>星期二</th></tr>
+              <tr><td>3-4</td><td>高等数学 张老师【1-16周】 7-北303</td><td></td></tr></table>
+              <script>
+                function dckb() {
+                  var layer = document.createElement('div');
+                  layer.className = 'layui-layer layui-layer-iframe';
+                  layer.innerHTML = '<div class="layui-layer-title">打印报表页面</div>';
+                  var ifr = document.createElement('iframe');
+                  ifr.style.width = '100%';
+                  ifr.style.height = '580px';
+                  ifr.src = 'https://tls.ccsut.cn/report/raqsoft/showReportWithSettings.jsp';
+                  layer.appendChild(ifr);
+                  document.body.appendChild(layer);
+                }
+              </script>
+            </body></html>
+        """.trimIndent()
+
+        val raqsoftWithDialogHtml = """
+            <!DOCTYPE html>
+            <html><head><meta charset="utf-8"><title>润乾报表</title>
+            <style>
+              .tb a { display: inline-block; width: 28px; height: 28px; }
+              .ico_excel { display: inline-block; width: 24px; height: 24px; background: #217346; }
+              .panel.window { width: 320px; border: 1px solid #99bce8; background: #fff; padding: 10px; }
+              .l-btn { display: inline-block; padding: 4px 12px; border: 1px solid #ccc; margin-left: 8px; }
+            </style></head>
+            <body>
+              <div id="toolbar" class="tb">
+                <a href="#" onclick="report1_saveAsExcel();return false;"><span class="ico_excel"></span></a>
+              </div>
+              <table>
+                <tr><th>节次</th><th>星期一</th><th>星期二</th><th>星期三</th></tr>
+                <tr><td>1</td><td></td><td></td><td>高级语言程序设计</td></tr>
+                <tr><td>2</td><td></td><td></td><td>高级语言程序设计</td></tr>
+                <tr><td>3</td><td>高等数学1（上）</td><td>人工智能</td><td>大学英语A1</td></tr>
+                <tr><td>4</td><td>高等数学1（上）</td><td>体育1</td><td>大学英语A1</td></tr>
+              </table>
+              <script>
+                function b64ToBlob(b64) {
+                  var bin = atob(b64);
+                  var bytes = new Uint8Array(bin.length);
+                  for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+                  return new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+                }
+                function report1_saveAsExcel() {
+                  setTimeout(function() {
+                    var win = document.createElement('div');
+                    win.className = 'panel window';
+                    win.innerHTML =
+                      '<div class="window-header"><div class="panel-title">导出Excel设置 -- 教务管理系统</div></div>' +
+                      '<div class="window-body">' +
+                        '<div>请选择导出格式：</div>' +
+                        '<table><tr>' +
+                          '<td><input type="radio" name="excelFormat" value="xls" checked />xls</td>' +
+                          '<td><input type="radio" name="excelFormat" value="xlsx" />xlsx</td>' +
+                        '</tr></table>' +
+                        '<div>请选择分页方式：</div>' +
+                        '<table><tr>' +
+                          '<td><input type="radio" name="pageMode" value="0" checked />不分页</td>' +
+                          '<td><input type="radio" name="pageMode" value="1" />分页</td>' +
+                        '</tr></table>' +
+                        '<div><input type="checkbox" id="expFormula" />是否导出公式</div>' +
+                      '</div>' +
+                      '<div class="dialog-button">' +
+                        '<a href="javascript:void(0)" class="l-btn" id="btnOk"><span class="l-btn-left"><span class="l-btn-text">确定</span></span></a>' +
+                        '<a href="javascript:void(0)" class="l-btn" id="btnCancel"><span class="l-btn-left"><span class="l-btn-text">取消</span></span></a>' +
+                      '</div>';
+                    document.body.appendChild(win);
+                    document.getElementById('btnOk').addEventListener('click', function() {
+                      var fmt = win.querySelector('input[name="excelFormat"]:checked');
+                      var pg = win.querySelector('input[name="pageMode"]:checked');
+                      var fm = document.getElementById('expFormula');
+                      // STRICT assertion inside mock page: ONLY emit download when xlsx + 不分页 + formula unchecked!
+                      if (fmt && fmt.value === 'xlsx' && pg && pg.value === '0' && fm && !fm.checked) {
+                        var url = URL.createObjectURL(b64ToBlob('$xlsxBase64'));
+                        var a = document.createElement('a');
+                        a.href = url;
+                        a.download = 'raqsoft_confirmed_xlsx.xlsx';
+                        document.body.appendChild(a);
+                        a.click();
+                      }
+                    });
+                  }, 150);
+                }
+              </script>
+            </body></html>
+        """.trimIndent()
+
+        val result = runWebViewScenario(
+            startUrl = "https://tls.ccsut.cn/admin/pkgl/xskb/queryKbForXsd",
+            pages = mapOf(
+                "/admin/pkgl/xskb/queryKbForXsd" to scheduleHtml,
+                "/report/raqsoft/showReportWithSettings.jsp" to raqsoftWithDialogHtml
+            ),
+            startAtLocate = false
+        )
+
+        assertTrue("Expected clicked_report_excel, got: ${result.events}", result.events.any { it.startsWith("EXPORT:clicked_report_excel|") })
+        assertTrue("Expected excel_settings_dialog_detected, got: ${result.events}", result.events.any { it.startsWith("EXPORT:excel_settings_dialog_detected|") })
+        assertTrue("Expected excel_settings_configured with xlsx + unpaged + formula unchecked, got: ${result.events}", result.events.any { it.contains("format=xlsx(ok=true) paging=unpaged(ok=true) formula=unchecked(ok=true)") })
+        assertTrue("Expected clicked_excel_settings_confirm, got: ${result.events}", result.events.any { it.startsWith("EXPORT:clicked_excel_settings_confirm|") })
+        assertNotNull("Expected parsed xlsx after confirming Excel Settings dialog: ${result.error}, events=${result.events}", result.preview)
+        assertEquals("高等数学", result.preview!!.candidates[0].name)
+    }
+
+    @Test
+    fun raqsoftExcelSettingsDialogActivelyFixesPagedAndCheckedFormulaToRequiredDefaults() {
+        val xlsxBase64 = Base64.encodeToString(buildSyntheticXlsx(), Base64.NO_WRAP)
+
+        // Worst-case initial state: xls checked + 分页 checked + 是否导出公式 checked + separate <td> label cells
+        val scheduleHtml = """
+            <!DOCTYPE html>
+            <html><head><meta charset="utf-8"><title>个人课表</title></head>
+            <body>
+              <select id="xnxq"><option value="2026-2027-1">2026-2027学年第1学期</option></select>
+              <button type="button" id="btnPrintReport" onclick="dckb()">打印</button>
+              <table><tr><th>节次</th><th>星期一</th><th>星期二</th></tr>
+              <tr><td>3-4</td><td>高等数学 张老师【1-16周】 7-北303</td><td></td></tr></table>
+              <script>
+                function dckb() {
+                  var layer = document.createElement('div');
+                  layer.className = 'layui-layer';
+                  layer.innerHTML = '<div class="layui-layer-title">打印报表页面</div>';
+                  var ifr = document.createElement('iframe');
+                  ifr.style.width = '100%';
+                  ifr.style.height = '580px';
+                  ifr.src = 'https://tls.ccsut.cn/report/raqsoft/showReportResetTest.jsp';
+                  layer.appendChild(ifr);
+                  document.body.appendChild(layer);
+                }
+              </script>
+            </body></html>
+        """.trimIndent()
+
+        val raqsoftResetHtml = """
+            <!DOCTYPE html>
+            <html><head><meta charset="utf-8"><title>润乾报表</title>
+            <style>
+              .tb a { display: inline-block; width: 28px; height: 28px; }
+              .ico_excel { display: inline-block; width: 24px; height: 24px; background: #217346; }
+              .easyui-dialog { width: 320px; border: 1px solid #99bce8; background: #fff; padding: 10px; }
+            </style></head>
+            <body>
+              <div id="toolbar" class="tb">
+                <a href="#" onclick="report1_saveAsExcel();return false;"><span class="ico_excel"></span></a>
+              </div>
+              <table>
+                <tr><th>节次</th><th>星期一</th><th>星期二</th><th>星期三</th></tr>
+                <tr><td>1</td><td>课程1</td><td></td><td></td></tr>
+                <tr><td>2</td><td>课程1</td><td></td><td></td></tr>
+                <tr><td>3</td><td>课程2</td><td></td><td></td></tr>
+                <tr><td>4</td><td>课程2</td><td></td><td></td></tr>
+              </table>
+              <script>
+                function b64ToBlob(b64) {
+                  var bin = atob(b64);
+                  var bytes = new Uint8Array(bin.length);
+                  for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+                  return new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+                }
+                function report1_saveAsExcel() {
+                  var dlg = document.createElement('div');
+                  dlg.className = 'easyui-dialog';
+                  dlg.innerHTML =
+                    '<div>导出Excel设置</div>' +
+                    '<table><tr><td><input type="radio" name="f" value="2003" checked></td><td>xls</td>' +
+                    '<td><input type="radio" name="f" value="2007"></td><td>xlsx</td></tr>' +
+                    '<tr><td><input type="radio" name="p" value="nopage"></td><td>不分页</td>' +
+                    '<td><input type="radio" name="p" value="paged" checked></td><td>分页</td></tr>' +
+                    '<tr><td><input type="checkbox" id="cbF" checked></td><td>是否导出公式</td></tr></table>' +
+                    '<button type="button" id="okBtn">确定</button><button type="button" id="noBtn">取消</button>';
+                  document.body.appendChild(dlg);
+                  document.getElementById('okBtn').addEventListener('click', function() {
+                    var fmt = dlg.querySelector('input[name="f"]:checked');
+                    var pg = dlg.querySelector('input[name="p"]:checked');
+                    var fm = document.getElementById('cbF');
+                    if (fmt && fmt.value === '2007' && pg && pg.value === 'nopage' && fm && !fm.checked) {
+                      var url = URL.createObjectURL(b64ToBlob('$xlsxBase64'));
+                      var a = document.createElement('a');
+                      a.href = url;
+                      a.download = 'raqsoft_reset_xlsx.xlsx';
+                      document.body.appendChild(a);
+                      a.click();
+                    }
+                  });
+                }
+              </script>
+            </body></html>
+        """.trimIndent()
+
+        val result = runWebViewScenario(
+            startUrl = "https://tls.ccsut.cn/admin/pkgl/xskb/queryKbForXsd",
+            pages = mapOf(
+                "/admin/pkgl/xskb/queryKbForXsd" to scheduleHtml,
+                "/report/raqsoft/showReportResetTest.jsp" to raqsoftResetHtml
+            ),
+            startAtLocate = false
+        )
+
+        assertTrue("Expected clicked_excel_settings_confirm, got: ${result.events}", result.events.any { it.startsWith("EXPORT:clicked_excel_settings_confirm|") })
+        assertNotNull("Expected parsed xlsx after actively switching to xlsx + 不分页 + formula=false: ${result.error}, events=${result.events}", result.preview)
+        assertEquals("高等数学", result.preview!!.candidates[0].name)
+    }
+
     private data class ScenarioResult(
         val events: List<String>,
         val preview: ImportPreviewResult?,
