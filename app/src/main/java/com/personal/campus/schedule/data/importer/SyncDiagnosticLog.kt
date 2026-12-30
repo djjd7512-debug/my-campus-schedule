@@ -11,22 +11,18 @@ data class DiagnosticEvent(
 )
 
 /**
- * In-memory sanitized diagnostic logger for troubleshooting WebView auth/gateway/download
+ * In-memory sanitized diagnostic logger for troubleshooting WebView auth/gateway/sync
  * compatibility on real Android devices.
  *
  * Security invariants:
  * - Strips ALL URL query parameters and fragments before recording
- * - Redacts any accidental key=value patterns resembling credentials, cookies, or tokens
+ * - Redacts credentials, cookies, tokens, xhid, and 11-14 digit student/phone numbers
  * - Never writes to disk or transmits over network; user explicitly copies if desired
  */
-class SyncDiagnosticLog(private val maxEntries: Int = 150) {
+class SyncDiagnosticLog(private val maxEntries: Int = 180) {
 
     private val entries = CopyOnWriteArrayList<DiagnosticEvent>()
     private val timeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss.SSS")
-
-    private val sensitiveKeyValueRegex = Regex(
-        """(?i)\b(password|passwd|pwd|username|user|account|ticket|token|csrf|cookie|set-cookie|authorization|execution|captcha|code|validatecode|xhid|session|jsessionid|sid|t)\s*[:=]\s*[^,\s;&"']+"""
-    )
 
     fun record(category: String, rawMessage: String) {
         val safeMsg = sanitizeMessage(rawMessage)
@@ -52,25 +48,28 @@ class SyncDiagnosticLog(private val maxEntries: Int = 150) {
     }
 
     fun exportText(): String = buildString {
-        appendLine("=== 我的课表 V1.1 在线同步脱敏诊断日志 ===")
-        appendLine("说明：已自动移除所有查询参数、凭据、验证码、Cookie 与 Token")
+        appendLine("=== 我的课表 V1.3 在线同步脱敏诊断日志 ===")
+        appendLine("说明：已自动移除所有查询参数、凭据、验证码、学号、Cookie 与 Token")
         for (e in entries) {
             appendLine("[${e.timestamp}] [${e.category}] ${e.message}")
         }
     }
 
     companion object {
+        private val SENSITIVE_KV_REGEX = Regex(
+            """(?i)\b(password|passwd|pwd|username|user|account|ticket|token|csrf|cookie|set-cookie|authorization|execution|captcha|code|validatecode|xhid|xh|studentid|xm|phone|mobile|jsessionid|sessionid|sid)\s*[:=]\s*[^,\s;&"']+"""
+        )
+        // Redacts bare 11-14 digit numeric identifiers (e.g. student ID or mobile number)
+        private val LONG_NUMERIC_ID_REGEX = Regex("""(?<![\d.])\d{11,14}(?!\d)""")
+
         fun sanitizeMessage(input: String): String {
-            // 1. Strip any embedded query strings in http(s) URLs
             val noQueryUrls = Regex("""https?://[^\s"'<>]+""").replace(input) { m ->
                 JwxtOnlineImportConfig.sanitizeUrlForDisplay(m.value).ifEmpty { "[url]" }
             }
-            // 2. Redact sensitive key=value / key:value fragments
-            return Regex(
-                """(?i)\b(password|passwd|pwd|username|account|ticket|token|csrf|cookie|set-cookie|authorization|execution|captcha|validatecode|xhid|jsessionid|sessionid)\s*[:=]\s*[^,\s;&"']+"""
-            ).replace(noQueryUrls) { m ->
+            val redactedKv = SENSITIVE_KV_REGEX.replace(noQueryUrls) { m ->
                 "${m.groupValues[1]}=[REDACTED]"
             }
+            return LONG_NUMERIC_ID_REGEX.replace(redactedKv, "[REDACTED_ID]")
         }
     }
 }

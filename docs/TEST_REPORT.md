@@ -345,3 +345,35 @@ gradle testDebugUnitTest --rerun-tasks --console=plain \
 - [ ] **⏳ 待真机实测 — 首次清除会话后的真实教务账号首次登录全自动同步**：请在真机清除同步会话（点击「重新登录」）后完成一次真实统一身份认证与滑块验证，观察是否无需退出重进即可自动完成跳转、会话重试核验与课表同步。
 - [ ] **⏳ 待真机实测 — 国产 ROM 顶部横幅默认策略**：ColorOS / HyperOS / MIUI / HarmonyOS 等系统对新装应用可能默认关闭「横幅通知/悬浮通知」开关，如未弹出顶部横幅，可在设置页点击「通知渠道」直达系统管理页开启。
 - [ ] **⏳ 待真机实测 — 真实手机网络下跨版本在线下载与系统安装器覆盖升级**：待后续发布高于 `v1.2.1` 的稳定版时，在真机验证 Wi-Fi 自动预下载、液态玻璃更新弹窗进度展示及系统安装器确认覆盖升级全链路。
+
+---
+
+## 15. V1.3.0 同源 JSON API 优先同步、三级容错降级与校历作息自动同步验收（本地与模拟器已执行并通过）
+
+在独立开发分支 `feat/v1.3.0-json-sync` 上基于 V1.2.1（`master @ 5cc92e2`）升级至 `versionCode=9 / versionName=1.3.0`（Room 数据库维持 v2 零迁移；签名证书指纹 `47a5fe21543acd9e2800f0d0e89399ffca6ad8d752955c1bdb84b8d1f7da7311` 与 V1.2.1 完全一致）。**本次构建的 Release APK 仅用于本地签名与覆盖安装测试，不代表正式对外发布。**
+
+### 15.1 本地单元测试、模拟器回归与升级验证矩阵
+
+| 类别 | 检查项 | 结果 | 实测详情 |
+| --- | --- | --- | --- |
+| JVM 单元测试 | `/xsd/` 主路径修复、404 兼容路径、同源校验与相对路径白名单 | **PASS** | `V130JsonSyncAndCalendarMetaTest` 验证 `isTrustedJwxtOrigin`（仅放行 `https://tls.ccsut.cn`）与 `isAllowedL1RequestTarget`（拦截外部域、HTTP、`..` 路径遍历与非白名单接口） |
+| JVM 单元测试 | HTTP 403 精细分类（区分网关/权限拒绝与真实会话过期） | **PASS** | 明确验证 aTrust/zts/WAF 403 → `GATEWAY_REJECTED + DEGRADE_TO_L2_EXCEL`、接口权限 403 → `PERMISSION_DENIED + DEGRADE_TO_L2_EXCEL`（绝不盲目触发重登）；仅 401/CAS 登录跳转/登录表单/明确过期报文 → `AUTH_EXPIRED + PROMPT_RELOGIN` |
+| JVM 单元测试 | 开学日期、总周数与作息时间严格一致性校验 | **PASS** | 验证乱序 `zclist`/`jcsjszList` 排序、周一对齐与正常 20 周/8 节通过；验证非法日期、跨学期错配日期、异常周数（3 周/42 周）、少于 4 节、节次不连续、起止倒置、5 分钟异常时长与时间重叠均被拦截并保留本地数据 |
+| JVM 单元测试 | `sdpkkbList` 全字段模拟数据解析与周次规则 | **PASS** | 覆盖 `kcmc`/`tmc`/`croommc`/`xingqi`/`djc`/`djs`、全量 HTML 实体解码、纯逗号/区间/单双周/不连续周次、连续节次合并、非连续节次拆分、同槽单双周并存、异常行跳过告警及 `ret != 0` 鉴权/业务分离 |
+| JVM 单元测试 | 用户自定义开学日/作息时间保护与脚本/日志隐私脱敏 | **PASS** | 验证手动校准日期或自定义作息（含兼容老版本默认作息对比）触发确认提示；验证 JS 脚本同源/白名单/超时/零凭据契约及 `SyncDiagnosticLog` 对 `xhid`/`xh`/`xm`/`mobile`/12 位学号脱敏 |
+| JVM 单元测试 | V1.0–V1.2.1 全量回归（含双份真实 `.xlsx` 样本） | **PASS (47/47)** | 全部 41 项历史单测（含 34/35 条真实 `.xlsx` 解析核验）+ 6 项 V1.3.0 新增单测全部通过 |
+| 模拟器仪器测试 | L1 主通道 `/xsd/` 同源 JSON 同步全流程（真实 Chromium WebView） | **PASS** | `V130JsonSyncEmulatorTest` 验证登录态 `https://tls.ccsut.cn/admin` 直接经 `/admin/xsd/pkgl/xskb/queryKbForXsd` + 并发 `getZclistByXnxq` & `/admin/xsd/pkgl/xskb/sdpkkbList` 同步 3 门模拟课程、2026-09-07 开学日、20 周与 10 节作息，零菜单/iframe/报表跳转 |
+| 模拟器仪器测试 | `/xsd/` 404 兼容回退 → HTTP 403 权限拒绝 → 自动降级 L2 Excel 导出 | **PASS** | 验证 `/xsd/` 404 回退至 `/admin/pkgl/...` 后遇 403 归类为 `PERMISSION_DENIED + DEGRADE_TO_L2_EXCEL`（未清空会话、未触发重登），无缝降级至 L2 网页导出并伴随补全校历信息 |
+| 模拟器仪器测试 | L1 HTTP 401 真实会话过期终止重试与重登提示 | **PASS** | 验证遇 401 立即归类 `AUTH_EXPIRED + PROMPT_RELOGIN` 且仅请求 1 次（`l1Hits=1`），无无限重试或错误降级 |
+| 模拟器仪器测试 | Room v2 事务写入开学日/作息、教学周计算、异常作息拦截与手动课保护 | **PASS** | 验证 `commitImport` 原子写入 `SemesterEntity`（`2026-09-07` / 20 周）与 10 节 `TimeSlotEntity`、`WeekCalculator` 准确算出第 3 周、手工课程在替换导入中零受损，且传入异常重叠作息时数据库原有 10 节作息保持完好 |
+| 模拟器仪器测试 | V1.1.5 / V1.2.0 / V1.2.1 历史仪器测试全量回归 | **PASS (19/19)** | 10 项 WebView 自动化测试 + 2 项日历/提醒测试 + 3 项 V1.2.1（首登恢复/横幅渠道/APK 校验）测试 + 4 项 V1.3.0 测试全部通过（0 失败，0 跳过） |
+| 本地测试包覆盖安装与兼容性 | `v1.2.1 (versionCode=8)` 直接覆盖安装本地测试 `v1.3.0 (versionCode=9)` | **PASS** | `apksigner` 确认签名指纹 `47a5fe21...7da7311` 与 `v1.2.1` 完全一致；`adb install -r` 覆盖安装成功，原有 17 条课表数据、并排冲突视图、5 个 `v2_*_b1_s1_v1` 顶部横幅渠道、2 个桌面小组件提供器与 WorkManager 周期任务完好保留，`UpgradeFatalCount=0` |
+| 本地测试包构建与安全审计 | `lintVitalRelease` + `assembleRelease` + `aapt2` / ZIP 隐私审计 | **PASS** | 本地测试包 `app-release.apk` **2,067,403 B（1.97 MB）**，SHA-256 `149d6db89b9146988a14d4f6827d59b36fc6ab28a2dbaf409fd28b4f3f961d82`，0 编译告警，0 LintVital 错误，`PrivacyBadCount=0`，`HasOverlayPerm=False` |
+
+### 15.2 待授权本人账号真机验证项目（未将未经授权的真实接口行为视为已验证）
+
+以下真实线上行为未在开发阶段向学校服务器发起探测，须待取得授权后通过本人正常登录账号在真机实测确认：
+
+- [ ] **⏳ 待授权真机实测 — 真实学校服务器 L1 JSON 接口可达性与字段一致性**：验证 `/admin/xsd/pkgl/xskb/queryKbForXsd`、`/admin/api/getZclistByXnxq` 与 `/admin/xsd/pkgl/xskb/sdpkkbList` 在真实校园网 / aTrust 网关下的实际 HTTP 状态、真实字段命名、单双周 `zcstr` 表达及特殊课程（跨节、停调课、无教室实验课）的解析准确性。
+- [ ] **⏳ 待授权真机实测 — 真实 aTrust 网关/权限拦截时的 L1 → L2 自动降级**：若学校网关或权限策略限制 L1 直连，确认客户端按预期自动降级至 L2 润乾 Excel 导出且不破坏登录态。
+- [ ] **⏳ 待授权真机实测 — 首次清除会话后的真实账号 L1 首次登录闭环**：清除会话重新登录后验证无需退出重进即可直达 L1 同步并自动校准当前学期开学日期与作息时间表。

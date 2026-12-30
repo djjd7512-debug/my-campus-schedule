@@ -153,3 +153,36 @@ Data Layer
 - **零 Token 公开检查**：`GitHubReleaseParser` 纯 Kotlin 解析 `releases/latest` 及 `releases?per_page=10`，严格过滤 `draft`、`prerelease` 与非稳定语义版本，支持跳过版本（手动检查自动忽略跳过标记）。
 - **周期调度与网络感知**：启动延迟 1.5s 异步检查 + `WorkManager` 每 6 小时周期任务（`NetworkType.CONNECTED`），结合 `ConnectivityManager` 区分 Wi-Fi/不计费网络执行「仅在 Wi-Fi 下自动下载」。
 - **五重安全校验（`ApkVerifier`）**：下载至 `cacheDir/updates/*.tmp` 并在原子重命名与唤起 `FileProvider` 安装前强制校验：① 非空与字节大小一致；② ZIP/APK 结构含 `AndroidManifest.xml` 与 `classes*.dex`；③ SHA-256 摘要与 GitHub 资产 `digest` 一致；④ `packageName == context.packageName` 且 `longVersionCode` 严格递增；⑤ APK 签名证书 SHA-256 与当前已安装应用完全一致，保证覆盖安装不丢课表、Room 数据库、日历映射及 DataStore 设置。安装动作始终交由系统安装器由用户显式确认。
+
+---
+
+## 12. V1.3.0 认证与同步解耦、L1 JSON 优先及校历作息自动同步架构
+
+### 12.1 认证层与数据同步层解耦（L1 / L2 / L3 三级容错）
+
+V1.3.0 将既有「官方 WebView 身份认证」与「课表数据获取」解耦，在完整保留 V1.2.1 身份认证流程、P0 首次登录恢复（Cookie flush、单调 `probeToken` + 5 秒看门狗、受控阶梯重试、网关门户自动接续与重定向预算）的前提下，建立三级容错管道：
+
+1. **L1 主通道（`JwxtApiSyncScripts.buildL1JsonSyncScript` + `SyncStage.SYNCING_JSON_API`）**：
+   - 仅在 `getXlzc` 返回 `ret == 0` 且 Kotlin 侧与 JS 侧双重校验 `window.location.origin === "https://tls.ccsut.cn"` 后执行；
+   - 请求目标严格限定于白名单相对路径集合（`JwxtSyncStateMachine.ALLOWED_L1_RELATIVE_PATHS`）：优先请求修复后的 `/admin/xsd/pkgl/xskb/queryKbForXsd`（仅 HTTP 404 时兼容回退 `/admin/pkgl/xskb/queryKbForXsd`），随后通过 `Promise.all` 并发请求 `/admin/api/getZclistByXnxq` 与 `/admin/xsd/pkgl/xskb/sdpkkbList`（含 404 兼容回退），单请求 `AbortController` 超时 12s、全局看门狗 18s；
+   - `parseSdpkkbListJson()` 支持 `kcmc`/`tmc`/`croommc`/`xingqi`/`djc`/可选 `djs` 跨节、`zcstr` 纯逗号与区间单双周表达式、完整 HTML 实体解码、合法范围校验与连续节次自动合并，输出与本地 Excel 解析器完全统一的 `ImportPreviewResult`。
+2. **精细失败分类（`JwxtSyncStateMachine.classifyL1Failure`）**：
+   - 严格区分 **HTTP 403** 与真实会话过期：网关/WAF/aTrust 403 归类为 `GATEWAY_REJECTED`，接口权限 403 归类为 `PERMISSION_DENIED`，两者均保留合法 Cookie 并自动降级至 L2（绝不盲目触发重登）；
+   - 仅当出现 HTTP 401、跳转 `auth.ccsut.cn`、响应含 CAS 登录表单（`flowExecutionKey`/`统一身份认证`）或明确未登录/会话过期报文时归类为 `AUTH_EXPIRED`，立即停止自动重试并提示用户重新认证。
+3. **L2 自动降级通道（`startL2ExcelFallback`）**：
+   - 当 L1 遇到 403 权限/网关拒绝、404/5xx、超时或空数据/解析异常时，无缝衔接已通过真机验证的 V1.1.5 润乾报表 Excel 自动导出脚本（`JwxtAutoSyncScripts`），并异步触发非阻塞 `buildCalendarMetaEnrichScript()` 尝试伴随补全校历开学日期与作息时间表。
+4. **L3 最终兜底通道**：
+   - 永久保留 WebView 手动辅助模式与 SAF 本地 `.xlsx` / `.xls` 离线导入。
+
+### 12.2 校历开学日期、总周数与作息时间严格校验与用户数据保护
+
+- **Room v2 零迁移设计**：`SemesterEntity` 与 `TimeSlotEntity` 已具备所需字段，本次保持 `ScheduleDatabase(version = 2)` 不变，将「用户主动校准开学日（`userCustomizedStartDate`）」与「用户自定义作息（`userCustomizedTimeSlots`）」持久化至 DataStore，同时通过 `hasCustomizedTimeSlotsComparedToDefault()` 兼容升级前已修改过作息的老用户。
+- **双重一致性校验（`validateCalendarInfo` + `ScheduleRepository.commitImport` 写前复检）**：
+  - `startDate` 须为合法 ISO 日期、年份处于 `2020..2045` 且落入对应 `xnxq` 学年学期合理时间窗内，自动对齐至周一；
+  - `totalWeeks` 须处于 `10..30` 周且不小于课表最大周次；
+  - `timeSlots` 须满足 `4..20` 节、节次编号 `1..N` 严格连续无重复、单节时长 `20..180` 分钟且起止时间严格单调递增不重叠；任意项异常均拒绝写入并产生告警，确保本地有效数据零受损。
+- **隐私与日志脱敏**：`SyncDiagnosticLog` 新增对 `xhid`、`xh`、`studentId`、`xm`、`phone`/`mobile`、`sid` 及裸 11–14 位数字编号的自动脱敏；L1 脚本不读取 `document.cookie`/`localStorage`/`sessionStorage`，不提取学生姓名。
+
+### 12.3 静态分析假设与真机边界声明
+
+- 本次所有接口路径与字段结构来源于对第三方 APK 静态分析报告的交叉核查（其中 `/admin/xsd/pkgl/xskb/queryKbForXsd` 已由本项目早期真机脱敏日志交叉印证），其余 JSON 响应细节当前均基于显式模拟数据与模拟器 WebView 拦截完成验证，**未对学校服务器发起任何未经授权的探测或请求**；线上真实响应行为须待获准后通过本人正常登录账号实测确认。

@@ -103,9 +103,15 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun saveSemester(name: String, startDateIso: String, totalWeeks: Int, onSaved: () -> Unit = {}) {
-        val semesterId = uiState.value.semester?.id ?: return
+        val currentSemester = uiState.value.semester ?: return
+        val semesterId = currentSemester.id
         viewModelScope.launch {
+            val normalizedNew = com.personal.campus.schedule.util.DateTimeUtils.parseDate(startDateIso)
+                ?.let { com.personal.campus.schedule.util.DateTimeUtils.formatDate(com.personal.campus.schedule.util.DateTimeUtils.mondayOf(it)) }
             repository.updateSemesterConfig(semesterId, name, startDateIso, totalWeeks)
+            if (!normalizedNew.isNullOrBlank() && normalizedNew != currentSemester.startDate) {
+                preferences.setUserCustomizedStartDate(true)
+            }
             WidgetUpdateHelper.refreshAllWidgets(app)
             ReminderScheduler.rescheduleAllAsync(app, triggerAutoCalendarSync = true)
             onSaved()
@@ -116,6 +122,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         val semesterId = uiState.value.semester?.id ?: return
         viewModelScope.launch {
             repository.updateTimeSlots(semesterId, slots)
+            preferences.setUserCustomizedTimeSlots(true)
             WidgetUpdateHelper.refreshAllWidgets(app)
             ReminderScheduler.rescheduleAllAsync(app, triggerAutoCalendarSync = true)
             onSaved()
@@ -126,6 +133,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         val semesterId = uiState.value.semester?.id ?: return
         viewModelScope.launch {
             repository.resetTimeSlotsToDefault(semesterId)
+            preferences.setUserCustomizedTimeSlots(false)
             WidgetUpdateHelper.refreshAllWidgets(app)
             ReminderScheduler.rescheduleAllAsync(app, triggerAutoCalendarSync = true)
             onSaved()

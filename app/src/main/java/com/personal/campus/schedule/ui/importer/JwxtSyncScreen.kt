@@ -99,11 +99,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.personal.campus.schedule.data.importer.JwxtApiSyncScripts
 import com.personal.campus.schedule.data.importer.JwxtAutoSyncScripts
 import com.personal.campus.schedule.data.importer.JwxtExcelDownloader
 import com.personal.campus.schedule.data.importer.JwxtOnlineImportConfig
 import com.personal.campus.schedule.data.importer.JwxtPageCategory
 import com.personal.campus.schedule.data.importer.JwxtSyncStateMachine
+import com.personal.campus.schedule.data.importer.L1FailureAction
 import com.personal.campus.schedule.data.importer.PostAuthProbeAction
 import com.personal.campus.schedule.data.importer.SyncStage
 import com.personal.campus.schedule.ui.components.GlassSurfaceStyle
@@ -134,28 +136,44 @@ internal fun buildStandardMobileUserAgent(defaultUa: String): String {
 }
 
 /**
- * Strictly scoped bridge invoked ONLY on authenticated `tls.ccsut.cn` origin
+ * Strictly scoped bridge invoked ONLY on authenticated `https://tls.ccsut.cn` origin
  * for:
  * 1) Verifying session validity via same-origin `getXlzc` (never reading credentials)
- * 2) Event-driven DOM/iframe navigation (`我的课表`), readiness waiting, and Print->Excel export
- * 3) Receiving same-origin downloaded Excel bytes
- * 4) Optional manual-assist fallback reading official `getZclistByXnxq` / `sdpkkbList`
+ * 2) L1 primary structured JSON API sync (`queryKbForXsd` -> `getZclistByXnxq` + `sdpkkbList`)
+ * 3) L2 event-driven DOM/iframe navigation (`我的课表`), readiness waiting, Print->Excel export & calendar enrichment
+ * 4) Receiving same-origin downloaded Excel bytes
  */
 private class JwxtSyncBridge(
     private val mainHandler: Handler,
     private val onSessionProbeResult: (probeToken: Int, httpStatus: Int, retZero: Boolean) -> Unit,
+    private val onL1SyncSuccess: (runId: Int, xnxq: String, zclistJson: String, kbJson: String, usedPath: String) -> Unit,
+    private val onL1SyncFailure: (runId: Int, kind: String, httpStatus: Int, finalUrl: String, snippet: String) -> Unit,
+    private val onCalendarMetaEnriched: (runId: Int, xnxq: String, zclistJson: String) -> Unit,
     private val onScheduleLocated: (runId: Int, outcome: String, diag: String) -> Unit,
     private val onScheduleReady: (runId: Int, ready: Boolean, diag: String) -> Unit,
     private val onExportStep: (runId: Int, step: String, diag: String) -> Unit,
     private val onBinaryExportReady: (dataUrl: String, fileName: String, originTag: String) -> Unit,
     private val onBinaryExportFailed: (reason: String, fallbackHint: String) -> Unit,
-    private val onApiSyncPayload: (xnxq: String, zclistJson: String, kbJson: String) -> Unit,
-    private val onApiSyncFailed: (reason: String) -> Unit,
     private val onRenderDiagReport: (summary: String) -> Unit
 ) {
     @JavascriptInterface
     fun reportSessionProbe(probeToken: Int, httpStatus: Int, retZero: Boolean) {
         mainHandler.post { onSessionProbeResult(probeToken, httpStatus, retZero) }
+    }
+
+    @JavascriptInterface
+    fun reportL1SyncSuccess(runId: Int, xnxq: String, zclistJson: String, kbJson: String, usedPath: String) {
+        mainHandler.post { onL1SyncSuccess(runId, xnxq, zclistJson, kbJson, usedPath) }
+    }
+
+    @JavascriptInterface
+    fun reportL1SyncFailure(runId: Int, kind: String, httpStatus: Int, finalUrl: String, snippet: String) {
+        mainHandler.post { onL1SyncFailure(runId, kind, httpStatus, finalUrl, snippet) }
+    }
+
+    @JavascriptInterface
+    fun reportCalendarMetaEnriched(runId: Int, xnxq: String, zclistJson: String) {
+        mainHandler.post { onCalendarMetaEnriched(runId, xnxq, zclistJson) }
     }
 
     @JavascriptInterface
@@ -181,16 +199,6 @@ private class JwxtSyncBridge(
     @JavascriptInterface
     fun reportBinaryExportError(reason: String, fallbackHint: String) {
         mainHandler.post { onBinaryExportFailed(reason, fallbackHint) }
-    }
-
-    @JavascriptInterface
-    fun reportApiSyncPayload(xnxq: String, zclistJson: String, kbJson: String) {
-        mainHandler.post { onApiSyncPayload(xnxq, zclistJson, kbJson) }
-    }
-
-    @JavascriptInterface
-    fun reportApiSyncError(reason: String) {
-        mainHandler.post { onApiSyncFailed(reason) }
     }
 
     @JavascriptInterface
@@ -236,6 +244,7 @@ fun JwxtSyncScreen(
     var postAuthAdminReloadCount by remember { mutableIntStateOf(0) }
     var sessionVerified by remember { mutableStateOf(false) }
     var syncRunId by remember { mutableIntStateOf(0) }
+    var l1AllowAutoDegrade by remember { mutableStateOf(true) }
     var locateScheduleAttempts by remember { mutableIntStateOf(0) }
     var directScheduleNavAttempted by remember { mutableStateOf(false) }
     var clickedPrintOnSchedulePage by remember { mutableStateOf(false) }
@@ -279,8 +288,11 @@ fun JwxtSyncScreen(
         cancelPendingPostAuthTimers()
         exportDownloadPending = false
         exportSubstepText = null
-        if (wv != null && JwxtOnlineImportConfig.extractDisplayHost(wv.url) == "tls.ccsut.cn") {
-            wv.evaluateJavascript(JwxtAutoSyncScripts.buildCancelScript(nextId), null)
+        if (wv != null && JwxtSyncStateMachine.isTrustedJwxtOrigin(wv.url)) {
+            wv.evaluateJavascript(
+                JwxtAutoSyncScripts.buildCancelScript(nextId) + "\nwindow.__jwxtSyncRunId = $nextId;",
+                null
+            )
         }
     }
 
@@ -433,6 +445,11 @@ fun JwxtSyncScreen(
 
     fun probeJwxtSession(wv: WebView, reasonTag: String = "initial") {
         if (!autoSyncEnabled) return
+        val pageUrl = wv.url ?: currentUrl
+        if (!JwxtSyncStateMachine.isTrustedJwxtOrigin(pageUrl)) {
+            viewModel.logDiag("AUTH", "跳过非同源页面上的会话核验")
+            return
+        }
         cancelPendingPostAuthTimers()
         activeProbeToken += 1
         val token = activeProbeToken
@@ -575,6 +592,93 @@ fun JwxtSyncScreen(
             ),
             null
         )
+    }
+
+    fun startL2ExcelFallback(wv: WebView, reasonLog: String, bannerHint: String? = null) {
+        if (!autoSyncEnabled) return
+        cancelInPageAutomation(wv)
+        if (!bannerHint.isNullOrBlank()) {
+            statusBanner = bannerHint
+        }
+        viewModel.logDiag("L1->L2", "自动降级至 L2 网页 Excel 导出：$reasonLog")
+        // Non-blocking calendar enrichment so L2 Excel import can also benefit from official startDate/timeSlots
+        if (JwxtSyncStateMachine.isTrustedJwxtOrigin(wv.url ?: currentUrl)) {
+            wv.evaluateJavascript(JwxtApiSyncScripts.buildCalendarMetaEnrichScript(runId = syncRunId), null)
+        }
+        val curCat = JwxtSyncStateMachine.classifyUrl(wv.url ?: currentUrl)
+        when (curCat) {
+            JwxtPageCategory.JWXT_SCHEDULE_PAGE,
+            JwxtPageCategory.JWXT_MODULE_SHELL -> {
+                viewModel.logDiag("L2", "当前已在课表模块页，直接等待 L2 课表就绪")
+                startWaitScheduleReady(wv)
+            }
+            JwxtPageCategory.JWXT_HOME -> {
+                viewModel.logDiag("L2", "在教务首页启动 L2 自动进入「我的课表」")
+                startLocateSchedule(wv)
+            }
+            else -> {
+                stage = SyncStage.LOCATING_SCHEDULE
+                viewModel.logDiag("L2", "导航至教务首页入口执行 L2 自动导出")
+                wv.loadUrl(JwxtOnlineImportConfig.JWXT_ADMIN_URL)
+            }
+        }
+    }
+
+    fun startL1JsonApiSync(wv: WebView, allowAutoDegradeToL2: Boolean) {
+        val pageUrl = wv.url ?: currentUrl
+        if (!JwxtSyncStateMachine.isTrustedJwxtOrigin(pageUrl)) {
+            val decision = JwxtSyncStateMachine.classifyL1Failure(
+                httpStatus = 0,
+                finalResponseUrl = pageUrl,
+                responseBodySnippet = "non-tls-origin",
+                errorKind = "origin_mismatch"
+            )
+            viewModel.logDiag("L1", "Kotlin 侧拦截非同源 L1 请求: ${decision.diagReason}")
+            if (allowAutoDegradeToL2 && autoSyncEnabled) {
+                startL2ExcelFallback(wv, reasonLog = decision.diagReason, bannerHint = decision.userMessage)
+            } else {
+                enterManualAssist(
+                    reasonLog = decision.diagReason,
+                    banner = "请先进入教务系统（https://tls.ccsut.cn）后再试"
+                )
+            }
+            return
+        }
+        cancelPendingPostAuthTimers()
+        l1AllowAutoDegrade = allowAutoDegradeToL2
+        val runId = nextRunId()
+        exportDownloadPending = false
+        exportSubstepText = "正在通过同源 JSON 接口同步课表、开学日与作息…"
+        stage = if (allowAutoDegradeToL2) SyncStage.SYNCING_JSON_API else SyncStage.FALLBACK_API_SYNC
+        viewModel.logDiag("L1", "启动 L1 同源 JSON API 同步 (run=$runId, autoDegrade=$allowAutoDegradeToL2)")
+        wv.evaluateJavascript(JwxtApiSyncScripts.buildL1JsonSyncScript(runId = runId), null)
+
+        scheduleManagedTimer(JwxtSyncStateMachine.L1_TOTAL_TIMEOUT_MS) {
+            if (runId == syncRunId &&
+                (stage == SyncStage.SYNCING_JSON_API || stage == SyncStage.FALLBACK_API_SYNC) &&
+                state.preview == null && !state.isParsing
+            ) {
+                val decision = JwxtSyncStateMachine.classifyL1Failure(
+                    httpStatus = -2,
+                    finalResponseUrl = webViewRef?.url ?: currentUrl,
+                    responseBodySnippet = "l1-total-timeout",
+                    errorKind = "timeout"
+                )
+                viewModel.logDiag(
+                    "L1",
+                    "L1 同源 JSON 同步总时长超限 (${JwxtSyncStateMachine.L1_TOTAL_TIMEOUT_MS}ms): ${decision.diagReason}"
+                )
+                val activeWv = webViewRef
+                if (l1AllowAutoDegrade && autoSyncEnabled && activeWv != null) {
+                    startL2ExcelFallback(activeWv, reasonLog = decision.diagReason, bannerHint = decision.userMessage)
+                } else {
+                    enterManualAssist(
+                        reasonLog = decision.diagReason,
+                        banner = "同源接口请求超时，已切至手动辅助模式，您可手动导出 Excel 或改用本地导入"
+                    )
+                }
+            }
+        }
     }
 
     val glassColors = LocalLiquidGlassColors.current
@@ -779,9 +883,10 @@ fun JwxtSyncScreen(
             // Stage guidance glass strip
             val stageTip = when (stage) {
                 SyncStage.CHECKING_SESSION -> "正在检测已有教务会话，若有效将直接自动同步…"
-                SyncStage.AWAITING_USER_AUTH -> "请完成学校统一身份认证（密码 / 验证码 / 滑块），认证成功后将自动进入课表并导出"
+                SyncStage.AWAITING_USER_AUTH -> "请完成学校统一身份认证（密码 / 验证码 / 滑块），认证成功后将自动同步课表"
                 SyncStage.VERIFYING_JWXT_SESSION -> "正在核验教务系统会话状态（getXlzc）…"
-                SyncStage.LOCATING_SCHEDULE -> "会话已确认，正在自动定位并进入「我的课表」…"
+                SyncStage.SYNCING_JSON_API -> "会话已确认，正在通过同源 JSON 接口快速同步课表、开学日与作息…"
+                SyncStage.LOCATING_SCHEDULE -> "已切换网页导出通道，正在自动定位并进入「我的课表」…"
                 SyncStage.WAITING_SCHEDULE_READY -> "正在等待课程数据、学期控件与打印/导出入口加载完成…"
                 SyncStage.EXPORTING_EXCEL -> exportSubstepText ?: "正在自动操作「打印」并导出官方 Excel 课表…"
                 SyncStage.FALLBACK_API_SYNC -> "正在尝试同源官方课表接口…"
@@ -841,11 +946,10 @@ fun JwxtSyncScreen(
                             selected = true,
                             onClick = {
                                 val wv = webViewRef
-                                if (wv != null && JwxtOnlineImportConfig.extractDisplayHost(currentUrl) == "tls.ccsut.cn") {
-                                    stage = SyncStage.FALLBACK_API_SYNC
-                                    runSameOriginApiFallback(wv, viewModel)
+                                if (wv != null && JwxtSyncStateMachine.isTrustedJwxtOrigin(wv.url ?: currentUrl)) {
+                                    startL1JsonApiSync(wv, allowAutoDegradeToL2 = false)
                                 } else {
-                                    statusBanner = "请先进入教务系统（tls.ccsut.cn）后再试"
+                                    statusBanner = "请先进入教务系统（https://tls.ccsut.cn）后再试"
                                 }
                             }
                         )
@@ -938,6 +1042,7 @@ fun JwxtSyncScreen(
         val showAutoOverlay = state.isParsing || stage in setOf(
             SyncStage.CHECKING_SESSION,
             SyncStage.VERIFYING_JWXT_SESSION,
+            SyncStage.SYNCING_JSON_API,
             SyncStage.LOCATING_SCHEDULE,
             SyncStage.WAITING_SCHEDULE_READY,
             SyncStage.EXPORTING_EXCEL,
@@ -1100,6 +1205,8 @@ fun JwxtSyncScreen(
                                         // NEVER assume authenticated solely because login page disappeared -> verify via getXlzc
                                         probeJwxtSession(wv, reasonTag = "jwxt-home-finish")
                                     } else if (stage !in setOf(
+                                            SyncStage.SYNCING_JSON_API,
+                                            SyncStage.FALLBACK_API_SYNC,
                                             SyncStage.WAITING_SCHEDULE_READY,
                                             SyncStage.EXPORTING_EXCEL,
                                             SyncStage.PARSING
@@ -1225,23 +1332,8 @@ fun JwxtSyncScreen(
                                 directScheduleNavAttempted = false
                                 clickedPrintOnSchedulePage = false
                                 printSubpageExportAttempted = false
-                                val curCat = JwxtSyncStateMachine.classifyUrl(wv.url ?: currentUrl)
-                                when (curCat) {
-                                    JwxtPageCategory.JWXT_SCHEDULE_PAGE,
-                                    JwxtPageCategory.JWXT_MODULE_SHELL -> {
-                                        viewModel.logDiag("NAV", "教务会话有效且已在课表模块页，直接等待课表就绪")
-                                        startWaitScheduleReady(wv)
-                                    }
-                                    JwxtPageCategory.JWXT_HOME -> {
-                                        viewModel.logDiag("NAV", "教务会话有效，开始在教务首页自动进入「我的课表」")
-                                        startLocateSchedule(wv)
-                                    }
-                                    else -> {
-                                        stage = SyncStage.LOCATING_SCHEDULE
-                                        viewModel.logDiag("NAV", "教务会话有效，导航至教务首页入口")
-                                        wv.loadUrl(JwxtOnlineImportConfig.JWXT_ADMIN_URL)
-                                    }
-                                }
+                                viewModel.logDiag("NAV", "教务会话核验通过，优先启动 L1 同源 JSON API 同步")
+                                startL1JsonApiSync(wv, allowAutoDegradeToL2 = true)
                             } else {
                                 sessionVerified = false
                                 val decision = JwxtSyncStateMachine.evaluatePostAuthProbeFailure(
@@ -1291,6 +1383,92 @@ fun JwxtSyncScreen(
                                         )
                                     }
                                 }
+                            }
+                        },
+                        onL1SyncSuccess = { runId, xnxq, zclistJson, kbJson, usedPath ->
+                            if (runId != syncRunId) {
+                                viewModel.logDiag("L1", "忽略过期 L1 响应 (run=$runId, active=$syncRunId)")
+                                return@buildSyncWebView
+                            }
+                            val allowDegrade = l1AllowAutoDegrade
+                            cancelInPageAutomation(webViewRef)
+                            stage = SyncStage.PARSING
+                            viewModel.logDiag(
+                                "L1",
+                                "收到 L1 同源 JSON 响应 (path=$usedPath, xnxq=$xnxq, zcLen=${zclistJson.length}B, kbLen=${kbJson.length}B)"
+                            )
+                            viewModel.handleOnlineApiSyncPayload(
+                                xnxq = xnxq,
+                                zclistJson = zclistJson,
+                                kbJson = kbJson,
+                                allowAutoCommit = true,
+                                usedPath = usedPath,
+                                onDegradeToL2 = if (allowDegrade && autoSyncEnabled) {
+                                    { reason ->
+                                        val activeWv = webViewRef
+                                        if (activeWv != null && autoSyncEnabled) {
+                                            startL2ExcelFallback(
+                                                wv = activeWv,
+                                                reasonLog = reason,
+                                                bannerHint = "JSON 接口返回异常（$reason），正在自动切换至网页 Excel 导出…"
+                                            )
+                                        } else {
+                                            enterManualAssist(
+                                                reasonLog = reason,
+                                                banner = "自动同步降级未完成（$reason），已切至手动辅助模式"
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    null
+                                }
+                            )
+                        },
+                        onL1SyncFailure = { runId, kind, httpStatus, finalUrl, snippet ->
+                            if (runId != syncRunId) {
+                                viewModel.logDiag("L1", "忽略过期 L1 失败回调 (run=$runId, active=$syncRunId)")
+                                return@buildSyncWebView
+                            }
+                            cancelPendingPostAuthTimers()
+                            val decision = JwxtSyncStateMachine.classifyL1Failure(
+                                httpStatus = httpStatus,
+                                finalResponseUrl = finalUrl,
+                                responseBodySnippet = snippet,
+                                errorKind = kind
+                            )
+                            viewModel.logDiag(
+                                "L1",
+                                "L1 同源接口失败分类: cat=${decision.category} action=${decision.action} | ${decision.diagReason}"
+                            )
+                            val activeWv = webViewRef
+                            when (decision.action) {
+                                L1FailureAction.PROMPT_RELOGIN -> {
+                                    cancelInPageAutomation(activeWv)
+                                    sessionVerified = false
+                                    autoSyncEnabled = true
+                                    stage = SyncStage.AWAITING_USER_AUTH
+                                    statusBanner = decision.userMessage
+                                    viewModel.logDiag("AUTH", "L1 确认教务会话已失效，停止自动重试并提示重新认证")
+                                }
+                                L1FailureAction.DEGRADE_TO_L2_EXCEL -> {
+                                    if (l1AllowAutoDegrade && autoSyncEnabled && activeWv != null) {
+                                        startL2ExcelFallback(
+                                            wv = activeWv,
+                                            reasonLog = decision.diagReason,
+                                            bannerHint = decision.userMessage
+                                        )
+                                    } else {
+                                        enterManualAssist(
+                                            reasonLog = decision.diagReason,
+                                            banner = "${decision.userMessage} 您可在页面手动导出或改用本地 Excel 导入"
+                                        )
+                                    }
+                                }
+                            }
+                        },
+                        onCalendarMetaEnriched = { _, xnxq, zclistJson ->
+                            if (sessionVerified && xnxq.isNotBlank() && zclistJson.isNotBlank()) {
+                                viewModel.recordL2CalendarMetaEnrichment(xnxq, zclistJson)
                             }
                         },
                         onScheduleLocated = { runId, outcome, diag ->
@@ -1477,24 +1655,6 @@ fun JwxtSyncScreen(
                                 allowAutoCommit = true
                             )
                         },
-                        onApiSyncPayload = { xnxq, zclistJson, kbJson ->
-                            cancelInPageAutomation(webViewRef)
-                            stage = SyncStage.PARSING
-                            viewModel.logDiag("API", "收到同源官方课表 JSON (xnxq=$xnxq, len=${kbJson.length}B)")
-                            viewModel.handleOnlineApiSyncPayload(
-                                xnxq = xnxq,
-                                zclistJson = zclistJson,
-                                kbJson = kbJson,
-                                allowAutoCommit = true
-                            )
-                        },
-                        onApiSyncFailed = { reason ->
-                            viewModel.logDiag("API", "同源官方课表接口失败: $reason")
-                            enterManualAssist(
-                                reasonLog = "同源官方课表接口失败 ($reason)",
-                                banner = "自动获取未完成（$reason）。您可在下方手动点击导出，或改用本地 Excel 导入"
-                            )
-                        },
                         onRenderDiagReport = { summary ->
                             viewModel.logDiag("DOM", summary)
                         }
@@ -1533,6 +1693,7 @@ fun JwxtSyncScreen(
                                 text = when (stage) {
                                     SyncStage.CHECKING_SESSION -> "正在检测登录状态…"
                                     SyncStage.VERIFYING_JWXT_SESSION -> "正在核验教务会话…"
+                                    SyncStage.SYNCING_JSON_API -> "正在通过教务接口快速同步课表…"
                                     SyncStage.LOCATING_SCHEDULE -> "正在自动进入「我的课表」…"
                                     SyncStage.WAITING_SCHEDULE_READY -> "正在等待课表与导出控件加载…"
                                     SyncStage.EXPORTING_EXCEL -> exportSubstepText ?: "正在自动操作「打印」并导出 Excel…"
@@ -1699,63 +1860,6 @@ private fun collectSanitizedRenderDiagnostics(wv: WebView) {
     wv.evaluateJavascript(js, null)
 }
 
-private fun runSameOriginApiFallback(wv: WebView, viewModel: ImportViewModel) {
-    val defaultXnxq = JwxtSyncStateMachine.inferCurrentXnxq()
-    viewModel.logDiag("API", "执行同源 queryKbForXsd -> getZclistByXnxq -> sdpkkbList 备用同步")
-    val js = """
-        (function() {
-            function extractVal(html, id) {
-                var r1 = new RegExp('id=["\']' + id + '["\'][^>]*value=["\']([^"\']*)["\']', 'i');
-                var m1 = html.match(r1);
-                if (m1 && m1[1]) return m1[1].trim();
-                var r2 = new RegExp('value=["\']([^"\']*)["\'][^>]*id=["\']' + id + '["\']', 'i');
-                var m2 = html.match(r2);
-                if (m2 && m2[1]) return m2[1].trim();
-                return '';
-            }
-            fetch('/admin/pkgl/xskb/queryKbForXsd?xnxq=$defaultXnxq', { credentials: 'include' })
-              .then(function(r) { return r.text(); })
-              .then(function(html) {
-                  var xhid = extractVal(html, 'xhid');
-                  var xnxq = extractVal(html, 'xnxq');
-                  var xqdm = extractVal(html, 'xqdm') || '01';
-                  if (!xhid || !xnxq) {
-                      return fetch('/admin/pkgl/xskb/queryKbForXsd', { credentials: 'include' })
-                        .then(function(r2) { return r2.text(); })
-                        .then(function(html2) {
-                            return {
-                                xhid: extractVal(html2, 'xhid'),
-                                xnxq: extractVal(html2, 'xnxq'),
-                                xqdm: extractVal(html2, 'xqdm') || '01'
-                            };
-                        });
-                  }
-                  return { xhid: xhid, xnxq: xnxq, xqdm: xqdm };
-              })
-              .then(function(meta) {
-                  if (!meta.xhid || !meta.xnxq) {
-                      throw new Error('未能从个人课表页提取学期标识（可能尚未登录或页面结构变化）');
-                  }
-                  var zcUrl = '/admin/api/getZclistByXnxq?xnxq=' + encodeURIComponent(meta.xnxq) + '&xqid=' + encodeURIComponent(meta.xqdm);
-                  var kbUrl = '/admin/pkgl/xskb/sdpkkbList?xnxq=' + encodeURIComponent(meta.xnxq)
-                      + '&xhid=' + encodeURIComponent(meta.xhid)
-                      + '&xqdm=' + encodeURIComponent(meta.xqdm)
-                      + '&zxzc=&zdzc=&xskbxslx=0';
-                  return Promise.all([
-                      fetch(zcUrl, { credentials: 'include' }).then(function(r) { return r.text(); }),
-                      fetch(kbUrl, { credentials: 'include' }).then(function(r) { return r.text(); })
-                  ]).then(function(arr) {
-                      JwxtSyncBridge.reportApiSyncPayload(meta.xnxq, arr[0], arr[1]);
-                  });
-              })
-              .catch(function(err) {
-                  JwxtSyncBridge.reportApiSyncError(String(err && err.message ? err.message : err));
-              });
-        })();
-    """.trimIndent()
-    wv.evaluateJavascript(js, null)
-}
-
 @SuppressLint("SetJavaScriptEnabled")
 private fun buildSyncWebView(
     context: Context,
@@ -1769,6 +1873,9 @@ private fun buildSyncWebView(
     onPopupPrintPageFinished: (popupWv: WebView, url: String) -> Unit,
     onShortcutErrorFallback: (wv: WebView, fallbackUrl: String) -> Unit,
     onSessionProbeResult: (probeToken: Int, httpStatus: Int, retZero: Boolean) -> Unit,
+    onL1SyncSuccess: (runId: Int, xnxq: String, zclistJson: String, kbJson: String, usedPath: String) -> Unit,
+    onL1SyncFailure: (runId: Int, kind: String, httpStatus: Int, finalUrl: String, snippet: String) -> Unit,
+    onCalendarMetaEnriched: (runId: Int, xnxq: String, zclistJson: String) -> Unit,
     onScheduleLocated: (runId: Int, outcome: String, diag: String) -> Unit,
     onScheduleReady: (runId: Int, ready: Boolean, diag: String) -> Unit,
     onExportStep: (runId: Int, step: String, diag: String) -> Unit,
@@ -1776,8 +1883,6 @@ private fun buildSyncWebView(
     onSameOriginBinaryExport: (dataUrl: String, fileName: String, originTag: String) -> Unit,
     onSameOriginBinaryError: (reason: String, fallbackHint: String) -> Unit,
     onHttpDownloadFallback: (url: String, userAgent: String?, disposition: String?, mimeType: String?) -> Unit,
-    onApiSyncPayload: (xnxq: String, zclistJson: String, kbJson: String) -> Unit,
-    onApiSyncFailed: (reason: String) -> Unit,
     onRenderDiagReport: (summary: String) -> Unit
 ): WebView {
     if (BuildConfig.DEBUG) {
@@ -1822,13 +1927,14 @@ private fun buildSyncWebView(
     val sharedBridge = JwxtSyncBridge(
         mainHandler = mainHandler,
         onSessionProbeResult = onSessionProbeResult,
+        onL1SyncSuccess = onL1SyncSuccess,
+        onL1SyncFailure = onL1SyncFailure,
+        onCalendarMetaEnriched = onCalendarMetaEnriched,
         onScheduleLocated = onScheduleLocated,
         onScheduleReady = onScheduleReady,
         onExportStep = onExportStep,
         onBinaryExportReady = onSameOriginBinaryExport,
         onBinaryExportFailed = onSameOriginBinaryError,
-        onApiSyncPayload = onApiSyncPayload,
-        onApiSyncFailed = onApiSyncFailed,
         onRenderDiagReport = onRenderDiagReport
     )
     webView.addJavascriptInterface(sharedBridge, "JwxtSyncBridge")

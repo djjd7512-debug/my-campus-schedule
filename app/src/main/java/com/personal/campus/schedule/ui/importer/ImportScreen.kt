@@ -178,9 +178,9 @@ fun ImportScreen(
                             )
                         }
                         Text(
-                            text = "• 打开官方认证与教务系统页面，由您本人完成身份验证并进入「我的课表」。\n" +
-                                "• 点击页面官方「导出」下载 Excel，应用将自动接管解析并进入预览确认。\n" +
-                                "• 不记录密码与验证码，临时下载文件处理完毕后自动清理。",
+                            text = "• 打开官方统一身份认证页面，由您本人完成密码、短信或滑块验证。\n" +
+                                "• 认证成功后优先通过同源结构化 JSON 接口快速同步课表、开学日期与作息表；接口不可用时自动降级至润乾 Excel 导出。\n" +
+                                "• 不记录密码、验证码与 Cookie，临时文件处理完毕后自动清理。",
                             style = MaterialTheme.typography.bodySmall,
                             color = glassColors.textSecondary
                         )
@@ -320,11 +320,27 @@ fun ImportScreen(
                         contentPadding = PaddingValues(16.dp)
                     ) {
                         Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                            Text(
-                                text = preview.fileName,
-                                style = MaterialTheme.typography.titleMedium,
-                                color = glassColors.textPrimary
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = preview.fileName,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = glassColors.textPrimary,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                val sourceLabel = when (preview.syncSourceTag) {
+                                    "L1_JSON_API" -> "JSON 接口直连"
+                                    "L2_AUTO_EXCEL" -> "Excel 自动降级"
+                                    else -> "本地 Excel"
+                                }
+                                LiquidGlassBadge(
+                                    text = sourceLabel,
+                                    tint = glassColors.accent
+                                )
+                            }
                             Text(
                                 text = "解析到 ${preview.candidates.size} 条课程安排" +
                                     if (preview.duplicateCount > 0) "（其中 ${preview.duplicateCount} 条已存在）" else "",
@@ -334,7 +350,22 @@ fun ImportScreen(
                             )
                             preview.detectedSemesterName?.let { semName ->
                                 Text(
-                                    text = "识别学期：$semName · 最大周次：第 ${preview.detectedMaxWeek} 周",
+                                    text = "识别学期：$semName · 学期周数：共 ${preview.detectedMaxWeek} 周",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = glassColors.textSecondary
+                                )
+                            }
+                            if (preview.detectedStartDateIso != null || preview.detectedTimeSlots.isNotEmpty()) {
+                                val calDesc = buildList {
+                                    preview.detectedStartDateIso?.let { add("官方开学日 $it") }
+                                    if (preview.detectedTimeSlots.isNotEmpty()) {
+                                        val firstStart = preview.detectedTimeSlots.first().first
+                                        val lastEnd = preview.detectedTimeSlots.last().second
+                                        add("官方作息 ${preview.detectedTimeSlots.size} 节（$firstStart–$lastEnd）")
+                                    }
+                                }.joinToString(" · ")
+                                Text(
+                                    text = calDesc,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = glassColors.textSecondary
                                 )
@@ -502,6 +533,33 @@ fun ImportScreen(
                                 )
                             }
 
+                            if (preview.detectedStartDateIso != null &&
+                                preview.detectedStartDateIso != state.confirmedStartDateIso
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "官方校历开学日：${preview.detectedStartDateIso}（已保留你的手动设置）",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = glassColors.textSecondary,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    LiquidGlassChip(
+                                        text = "采用官方",
+                                        onClick = {
+                                            viewModel.setConfirmedStartDate(
+                                                preview.detectedStartDateIso,
+                                                adoptedOfficial = true
+                                            )
+                                        }
+                                    )
+                                }
+                            }
+
                             if (preview.detectedSemesterName != null) {
                                 Row(
                                     modifier = Modifier
@@ -518,10 +576,42 @@ fun ImportScreen(
                                         colors = CheckboxDefaults.colors(checkedColor = glassColors.accent)
                                     )
                                     Text(
-                                        text = "同步更新当前学期名称（${preview.detectedSemesterName}）",
+                                        text = "同步更新当前学期名称与总周数（${preview.detectedSemesterName}）",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = glassColors.textSecondary
                                     )
+                                }
+                            }
+
+                            if (preview.detectedTimeSlots.isNotEmpty()) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable {
+                                            viewModel.setApplyDetectedTimeSlots(!state.applyDetectedTimeSlots)
+                                        },
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Checkbox(
+                                        checked = state.applyDetectedTimeSlots,
+                                        onCheckedChange = { viewModel.setApplyDetectedTimeSlots(it) },
+                                        colors = CheckboxDefaults.colors(checkedColor = glassColors.accent)
+                                    )
+                                    Column {
+                                        Text(
+                                            text = "同步更新作息时间表（官方 ${preview.detectedTimeSlots.size} 节）",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = glassColors.textSecondary
+                                        )
+                                        if (state.userCustomizedTimeSlots && !state.applyDetectedTimeSlots) {
+                                            Text(
+                                                text = "检测到你已自定义作息，默认不覆盖",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = glassColors.accent
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }

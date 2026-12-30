@@ -54,7 +54,10 @@ data class UserSettings(
     val wifiOnlyAutoDownload: Boolean = true,
     val skippedUpdateTag: String = "",
     val lastUpdateCheckEpochMs: Long = 0L,
-    val lastNotifiedUpdateTag: String = ""
+    val lastNotifiedUpdateTag: String = "",
+    // V1.3.0 User manual calibration protection (prevents silent overwrite during auto-sync)
+    val userCustomizedStartDate: Boolean = false,
+    val userCustomizedTimeSlots: Boolean = false
 ) {
     fun formatMinuteOfDay(minutes: Int): String {
         val clamped = minutes.coerceIn(0, 23 * 60 + 59)
@@ -104,6 +107,9 @@ class AppPreferences(private val context: Context) {
         val SKIPPED_UPDATE_TAG = stringPreferencesKey("skipped_update_tag")
         val LAST_UPDATE_CHECK_EPOCH_MS = longPreferencesKey("last_update_check_epoch_ms")
         val LAST_NOTIFIED_UPDATE_TAG = stringPreferencesKey("last_notified_update_tag")
+
+        val USER_CUSTOMIZED_START_DATE = booleanPreferencesKey("user_customized_start_date")
+        val USER_CUSTOMIZED_TIME_SLOTS = booleanPreferencesKey("user_customized_time_slots")
     }
 
     val settingsFlow: Flow<UserSettings> = context.scheduleDataStore.data.map { prefs ->
@@ -147,7 +153,9 @@ class AppPreferences(private val context: Context) {
             wifiOnlyAutoDownload = prefs[Keys.WIFI_ONLY_AUTO_DOWNLOAD] ?: true,
             skippedUpdateTag = prefs[Keys.SKIPPED_UPDATE_TAG].orEmpty(),
             lastUpdateCheckEpochMs = prefs[Keys.LAST_UPDATE_CHECK_EPOCH_MS] ?: 0L,
-            lastNotifiedUpdateTag = prefs[Keys.LAST_NOTIFIED_UPDATE_TAG].orEmpty()
+            lastNotifiedUpdateTag = prefs[Keys.LAST_NOTIFIED_UPDATE_TAG].orEmpty(),
+            userCustomizedStartDate = prefs[Keys.USER_CUSTOMIZED_START_DATE] ?: false,
+            userCustomizedTimeSlots = prefs[Keys.USER_CUSTOMIZED_TIME_SLOTS] ?: false
         )
     }
 
@@ -280,5 +288,13 @@ class AppPreferences(private val context: Context) {
 
     suspend fun setLastNotifiedUpdateTag(tag: String) {
         context.scheduleDataStore.edit { it[Keys.LAST_NOTIFIED_UPDATE_TAG] = tag.trim() }
+    }
+
+    suspend fun setUserCustomizedStartDate(customized: Boolean) {
+        context.scheduleDataStore.edit { it[Keys.USER_CUSTOMIZED_START_DATE] = customized }
+    }
+
+    suspend fun setUserCustomizedTimeSlots(customized: Boolean) {
+        context.scheduleDataStore.edit { it[Keys.USER_CUSTOMIZED_TIME_SLOTS] = customized }
     }
 }

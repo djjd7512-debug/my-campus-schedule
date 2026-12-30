@@ -1,6 +1,8 @@
 package com.personal.campus.schedule.data.repository
 
 import androidx.room.withTransaction
+import com.personal.campus.schedule.data.importer.JwxtCalendarInfo
+import com.personal.campus.schedule.data.importer.JwxtSyncStateMachine
 import com.personal.campus.schedule.data.local.database.ScheduleDatabase
 import com.personal.campus.schedule.data.local.entity.CalendarEventMappingEntity
 import com.personal.campus.schedule.data.local.entity.CourseEntity
@@ -366,16 +368,20 @@ class ScheduleRepository(
     }
 
     /**
-     * Commits parsed Excel candidates atomically inside a Room transaction.
+     * Commits parsed candidates atomically inside a Room transaction.
      * - MERGE_SKIP_DUPLICATES: preserves all existing courses & overrides, skips identical sessions.
      * - REPLACE_IMPORTED_KEEP_MANUAL: clears previous IMPORTED sessions while preserving MANUAL courses.
+     * - Optionally updates TimeSlotEntity atomically ONLY when [applyDetectedTimeSlots] is true
+     *   and [detectedTimeSlots] passes strict consistency validation.
      */
     suspend fun commitImport(
         semesterId: Long,
         preview: ImportPreviewResult,
         mode: ImportMode,
         applyDetectedSemesterMeta: Boolean,
-        confirmedStartDateIso: String? = null
+        confirmedStartDateIso: String? = null,
+        applyDetectedTimeSlots: Boolean = false,
+        detectedTimeSlots: List<Pair<String, String>> = preview.detectedTimeSlots
     ): ImportCommitSummary = database.withTransaction {
         val semester = dao.getActiveSemester()
         if (semester != null && semester.id == semesterId) {
@@ -384,8 +390,14 @@ class ScheduleRepository(
             } else {
                 semester.name
             }
-            val newTotalWeeks = if (applyDetectedSemesterMeta) {
-                maxOf(semester.totalWeeks, preview.detectedMaxWeek).coerceAtMost(30)
+            val newTotalWeeks = if (applyDetectedSemesterMeta &&
+                preview.detectedMaxWeek in JwxtSyncStateMachine.MIN_VALID_SEMESTER_WEEKS..JwxtSyncStateMachine.MAX_VALID_SEMESTER_WEEKS
+            ) {
+                if (JwxtSyncStateMachine.isSemesterChanged(semester.name, preview.detectedSemesterName)) {
+                    preview.detectedMaxWeek
+                } else {
+                    maxOf(semester.totalWeeks, preview.detectedMaxWeek).coerceAtMost(JwxtSyncStateMachine.MAX_VALID_SEMESTER_WEEKS)
+                }
             } else {
                 semester.totalWeeks
             }
@@ -402,6 +414,30 @@ class ScheduleRepository(
                         totalWeeks = newTotalWeeks
                     )
                 )
+            }
+
+            // Defense-in-depth strict validation before writing official time slots to Room
+            if (applyDetectedTimeSlots && detectedTimeSlots.isNotEmpty()) {
+                val validated = JwxtSyncStateMachine.validateCalendarInfo(
+                    cal = JwxtCalendarInfo(
+                        startDateIso = null,
+                        totalWeeks = newTotalWeeks,
+                        periods = detectedTimeSlots
+                    )
+                )
+                if (validated.timeSlots.size >= JwxtSyncStateMachine.MIN_VALID_TIME_SLOTS) {
+                    dao.deleteTimeSlotsForSemester(semesterId)
+                    dao.insertTimeSlots(
+                        validated.timeSlots.mapIndexed { idx, (start, end) ->
+                            TimeSlotEntity(
+                                semesterId = semesterId,
+                                sectionNumber = idx + 1,
+                                startTime = start,
+                                endTime = end
+                            )
+                        }
+                    )
+                }
             }
         }
 

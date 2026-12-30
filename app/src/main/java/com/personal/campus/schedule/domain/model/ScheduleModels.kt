@@ -182,5 +182,8 @@ data class ImportPreviewResult(
     val sheetRemark: String?,
     val candidates: List<ImportCourseCandidate>,
     val warnings: List<String>,
-    val duplicateCount: Int = 0
+    val duplicateCount: Int = 0,
+    val detectedStartDateIso: String? = null,
+    val detectedTimeSlots: List<Pair<String, String>> = emptyList(),
+    val syncSourceTag: String = "LOCAL_EXCEL"
 )

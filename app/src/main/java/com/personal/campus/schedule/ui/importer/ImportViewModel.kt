@@ -34,7 +34,11 @@ data class ImportUiState(
     val confirmationDecision: SyncConfirmationDecision? = null,
     val importMode: ImportMode = ImportMode.MERGE_SKIP_DUPLICATES,
     val applyDetectedSemesterMeta: Boolean = true,
+    val applyDetectedTimeSlots: Boolean = true,
+    val userCustomizedStartDate: Boolean = false,
+    val userCustomizedTimeSlots: Boolean = false,
     val confirmedStartDateIso: String = "",
+    val startDateManuallyPickedInPreview: Boolean = false,
     val errorMessage: String? = null,
     val requiresRelogin: Boolean = false,
     val commitSummary: ImportCommitSummary? = null,
@@ -49,6 +53,8 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
     val diagnosticLog = SyncDiagnosticLog()
     private val onlineImportInFlight = AtomicBoolean(false)
     private val commitInFlight = AtomicBoolean(false)
+    @Volatile
+    private var l2EnrichedCalendar: Pair<String, String>? = null
 
     private val _uiState = MutableStateFlow(ImportUiState())
     val uiState: StateFlow<ImportUiState> = _uiState.asStateFlow()
@@ -73,15 +79,24 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
 
     fun startNewSyncDiagnostics() {
         onlineImportInFlight.set(false)
+        l2EnrichedCalendar = null
         diagnosticLog.clear()
-        diagnosticLog.record("SYNC", "开始新的教务在线同步诊断会话")
+        diagnosticLog.record("SYNC", "开始新的教务在线同步诊断会话 (V1.3 L1-JSON优先)")
         _uiState.update {
             it.copy(
                 errorMessage = null,
                 requiresRelogin = false,
                 autoSyncCompletedMessage = null,
-                confirmationDecision = null
+                confirmationDecision = null,
+                startDateManuallyPickedInPreview = false
             )
+        }
+    }
+
+    fun recordL2CalendarMetaEnrichment(xnxq: String, zclistJson: String) {
+        if (xnxq.isNotBlank() && zclistJson.trim().startsWith("{")) {
+            l2EnrichedCalendar = xnxq to zclistJson
+            diagnosticLog.record("META", "L2 伴随获取校历元信息完成 (xnxq=$xnxq, len=${zclistJson.length}B)")
         }
     }
 
@@ -174,7 +189,11 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 }
                 diagnosticLog.record("PARSE", "HTTP 下载 Excel 解析完成：${rawPreview.candidates.size} 条，warnings=${rawPreview.warnings.size}")
-                finalizeOnlineParsedPreview(rawPreview, detectedStartDate = null, allowAutoCommit = allowAutoCommit)
+                val enriched = enrichPreviewWithCalendarMeta(
+                    rawPreview = rawPreview.copy(syncSourceTag = "L2_AUTO_EXCEL"),
+                    calendarPair = l2EnrichedCalendar
+                )
+                finalizeOnlineParsedPreview(enriched, allowAutoCommit = allowAutoCommit)
             } catch (e: SessionExpiredException) {
                 diagnosticLog.record("AUTH", "下载检测到会话过期：${e.message}")
                 _uiState.update {
@@ -228,7 +247,11 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 }
                 diagnosticLog.record("PARSE", "WebView 同源导出 Excel 解析完成：${rawPreview.candidates.size} 条，warnings=${rawPreview.warnings.size}")
-                finalizeOnlineParsedPreview(rawPreview, detectedStartDate = null, allowAutoCommit = allowAutoCommit)
+                val enriched = enrichPreviewWithCalendarMeta(
+                    rawPreview = rawPreview.copy(syncSourceTag = "L2_AUTO_EXCEL"),
+                    calendarPair = l2EnrichedCalendar
+                )
+                finalizeOnlineParsedPreview(enriched, allowAutoCommit = allowAutoCommit)
             } catch (e: SessionExpiredException) {
                 diagnosticLog.record("AUTH", "同源导出返回登录页：${e.message}")
                 _uiState.update {
@@ -258,7 +281,9 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
         xnxq: String,
         zclistJson: String,
         kbJson: String,
-        allowAutoCommit: Boolean
+        allowAutoCommit: Boolean,
+        usedPath: String = "",
+        onDegradeToL2: ((reason: String) -> Unit)? = null
     ) {
         if (!onlineImportInFlight.compareAndSet(false, true)) {
             diagnosticLog.record("GUARD", "检测到重复的同源接口导入请求，已自动忽略")
@@ -275,24 +300,40 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
                 )
             }
             try {
-                val (rawPreview, startDate) = withContext(Dispatchers.Default) {
-                    val cal = JwxtSyncStateMachine.parseZclistResponse(zclistJson)
+                val parsedWithMeta = withContext(Dispatchers.Default) {
                     val parsed = JwxtSyncStateMachine.parseSdpkkbListJson(
                         json = kbJson,
                         xnxq = xnxq,
-                        fileNameLabel = "教务系统在线同步 ($xnxq)"
+                        fileNameLabel = "教务 JSON 同步 ($xnxq)",
+                        syncSourceTag = "L1_JSON_API"
                     )
-                    val adjusted = if (cal != null && cal.totalWeeks > 0) {
-                        parsed.copy(detectedMaxWeek = maxOf(parsed.detectedMaxWeek, cal.totalWeeks))
-                    } else {
-                        parsed
-                    }
-                    adjusted to cal?.startDateIso
+                    enrichPreviewWithCalendarMeta(
+                        rawPreview = parsed,
+                        calendarPair = if (zclistJson.isNotBlank()) xnxq to zclistJson else null
+                    )
                 }
-                diagnosticLog.record("PARSE", "同源官方课表接口解析完成：${rawPreview.candidates.size} 条，开学日=${startDate ?: "未提供"}")
-                finalizeOnlineParsedPreview(rawPreview, detectedStartDate = startDate, allowAutoCommit = allowAutoCommit)
+
+                // Preserve valid calendar metadata even if course list degrades to L2 Excel
+                if (zclistJson.isNotBlank() && xnxq.isNotBlank()) {
+                    recordL2CalendarMetaEnrichment(xnxq, zclistJson)
+                }
+
+                // If L1 returned empty courses while L2 degradation callback is supplied, degrade automatically to L2 Excel!
+                if (parsedWithMeta.candidates.isEmpty() && onDegradeToL2 != null) {
+                    diagnosticLog.record("L1->L2", "L1 JSON 解析得到 0 条课程（path=$usedPath），自动降级至 L2 润乾 Excel 导出")
+                    _uiState.update { it.copy(isParsing = false, errorMessage = null) }
+                    onlineImportInFlight.set(false)
+                    onDegradeToL2("JSON 接口未返回有效课程数据")
+                    return@launch
+                }
+
+                diagnosticLog.record(
+                    "PARSE",
+                    "L1 JSON 同步解析完成 (path=$usedPath)：${parsedWithMeta.candidates.size} 条，开学日=${parsedWithMeta.detectedStartDateIso ?: "保留本地"}，作息=${parsedWithMeta.detectedTimeSlots.size} 节，warnings=${parsedWithMeta.warnings.size}"
+                )
+                finalizeOnlineParsedPreview(parsedWithMeta, allowAutoCommit = allowAutoCommit)
             } catch (e: SessionExpiredException) {
-                diagnosticLog.record("AUTH", "课表接口返回未授权：${e.message}")
+                diagnosticLog.record("AUTH", "L1 课表接口返回会话过期：${e.message}")
                 _uiState.update {
                     it.copy(
                         isParsing = false,
@@ -302,13 +343,22 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 }
             } catch (t: Throwable) {
-                diagnosticLog.record("ERR", "同源课表接口解析异常：${t.message}")
-                _uiState.update {
-                    it.copy(
-                        isParsing = false,
-                        preview = null,
-                        errorMessage = "解析教务课表失败（现有课表未受影响）：${t.message ?: "未知错误"}"
-                    )
+                diagnosticLog.record("ERR", "L1 同源课表接口解析异常：${t.message}")
+                if (onDegradeToL2 != null) {
+                    if (zclistJson.isNotBlank() && xnxq.isNotBlank()) {
+                        recordL2CalendarMetaEnrichment(xnxq, zclistJson)
+                    }
+                    _uiState.update { it.copy(isParsing = false, errorMessage = null) }
+                    onlineImportInFlight.set(false)
+                    onDegradeToL2(t.message ?: "JSON 接口解析异常")
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            isParsing = false,
+                            preview = null,
+                            errorMessage = "解析教务课表失败（现有课表未受影响）：${t.message ?: "未知错误"}"
+                        )
+                    }
                 }
             } finally {
                 onlineImportInFlight.set(false)
@@ -316,25 +366,60 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    private fun enrichPreviewWithCalendarMeta(
+        rawPreview: ImportPreviewResult,
+        calendarPair: Pair<String, String>?
+    ): ImportPreviewResult {
+        if (calendarPair == null || calendarPair.second.isBlank()) return rawPreview
+        val (xnxq, zclistJson) = calendarPair
+        val rawCal = JwxtSyncStateMachine.parseZclistResponse(zclistJson) ?: return rawPreview
+        val validated = JwxtSyncStateMachine.validateCalendarInfo(
+            cal = rawCal,
+            expectedXnxq = xnxq.ifBlank { rawPreview.detectedSemesterName },
+            parsedCourseMaxWeek = rawPreview.detectedMaxWeek
+        )
+        val mergedWarnings = (rawPreview.warnings + validated.warnings).distinct()
+        return rawPreview.copy(
+            detectedStartDateIso = validated.startDateIso ?: rawPreview.detectedStartDateIso,
+            detectedMaxWeek = validated.totalWeeks ?: rawPreview.detectedMaxWeek,
+            detectedTimeSlots = if (validated.timeSlots.isNotEmpty()) validated.timeSlots else rawPreview.detectedTimeSlots,
+            warnings = mergedWarnings
+        )
+    }
+
     private suspend fun finalizeOnlineParsedPreview(
         rawPreview: ImportPreviewResult,
-        detectedStartDate: String?,
         allowAutoCommit: Boolean
     ) {
         val semester = repository.ensureInitialized()
+        val settings = app.preferences.getSnapshot()
         val annotated = repository.annotateDuplicates(semester.id, rawPreview)
         val courses = repository.getCoursesSnapshot(semester.id)
         val sessions = repository.getSessionsSnapshot(semester.id)
         val overrides = repository.getOverridesSnapshot(semester.id)
+        val currentSlots = repository.getTimeSlotsSnapshot(semester.id)
+
+        val effectiveCustomSlots = settings.userCustomizedTimeSlots ||
+            JwxtSyncStateMachine.hasCustomizedTimeSlotsComparedToDefault(currentSlots)
 
         val decision = JwxtSyncStateMachine.evaluateSyncConfirmation(
             preview = annotated,
             existingCourses = courses,
             existingSessions = sessions,
             existingOverrides = overrides,
-            currentSemesterName = semester.name
+            currentSemesterName = semester.name,
+            currentStartDateIso = semester.startDate,
+            currentTimeSlots = currentSlots,
+            userCustomizedStartDate = settings.userCustomizedStartDate,
+            userCustomizedTimeSlots = effectiveCustomSlots
         )
-        val resolvedStartDate = detectedStartDate?.takeIf { it.isNotBlank() } ?: semester.startDate
+
+        val resolvedStartDate = if (settings.userCustomizedStartDate) {
+            semester.startDate
+        } else {
+            annotated.detectedStartDateIso?.takeIf { it.isNotBlank() } ?: semester.startDate
+        }
+        val shouldApplySlotsByDefault = !effectiveCustomSlots && annotated.detectedTimeSlots.isNotEmpty()
 
         if (allowAutoCommit && !decision.requiresConfirmation && annotated.candidates.isNotEmpty()) {
             val autoMode = if (decision.removedCount > 0 && decision.userOverrideCount == 0) {
@@ -347,17 +432,28 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
                 preview = annotated,
                 mode = autoMode,
                 applyDetectedSemesterMeta = true,
-                confirmedStartDateIso = resolvedStartDate
+                confirmedStartDateIso = resolvedStartDate,
+                applyDetectedTimeSlots = shouldApplySlotsByDefault,
+                detectedTimeSlots = annotated.detectedTimeSlots
             )
             JwxtExcelDownloader.cleanupTempDir(app.cacheDir)
             WidgetUpdateHelper.refreshAllWidgets(app)
             ReminderScheduler.rescheduleAllAsync(app, triggerAutoCalendarSync = true)
-            val msg = if (autoMode == ImportMode.REPLACE_IMPORTED_KEEP_MANUAL) {
-                "课表自动同步完成：已更新 ${annotated.candidates.size} 条排课（保留个人手动课程）"
-            } else {
-                "课表自动同步完成：共 ${annotated.candidates.size} 条排课（新增 ${summary.insertedCount} 条，保持 ${summary.skippedDuplicateCount} 条不变）"
+            val channelLabel = if (annotated.syncSourceTag == "L1_JSON_API") "JSON 接口同步" else "Excel 导出同步"
+            val metaNote = buildString {
+                if (annotated.detectedStartDateIso != null && !settings.userCustomizedStartDate) {
+                    append(" · 已同步开学日")
+                }
+                if (shouldApplySlotsByDefault) {
+                    append("与 ${annotated.detectedTimeSlots.size} 节作息")
+                }
             }
-            diagnosticLog.record("SYNC", "无冲突自动提交完成 (mode=$autoMode)：$msg")
+            val msg = if (autoMode == ImportMode.REPLACE_IMPORTED_KEEP_MANUAL) {
+                "$channelLabel 完成：已更新 ${annotated.candidates.size} 条排课（保留手动课程）$metaNote"
+            } else {
+                "$channelLabel 完成：共 ${annotated.candidates.size} 条排课（新增 ${summary.insertedCount} 条，保持 ${summary.skippedDuplicateCount} 条不变）$metaNote"
+            }
+            diagnosticLog.record("SYNC", "无冲突自动提交完成 (source=${annotated.syncSourceTag}, mode=$autoMode)：$msg")
             _uiState.update {
                 it.copy(
                     isParsing = false,
@@ -368,13 +464,17 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
                 )
             }
         } else {
-            diagnosticLog.record("SYNC", "需要用户确认后再提交：reasons=${decision.reasons.joinToString("; ")}")
+            diagnosticLog.record("SYNC", "需要用户确认后再提交 (source=${annotated.syncSourceTag})：reasons=${decision.reasons.joinToString("; ")}")
             _uiState.update {
                 it.copy(
                     isParsing = false,
                     preview = annotated,
                     confirmationDecision = decision,
                     confirmedStartDateIso = resolvedStartDate,
+                    applyDetectedTimeSlots = shouldApplySlotsByDefault,
+                    userCustomizedStartDate = settings.userCustomizedStartDate,
+                    userCustomizedTimeSlots = effectiveCustomSlots,
+                    startDateManuallyPickedInPreview = false,
                     errorMessage = if (annotated.candidates.isEmpty() && annotated.warnings.isNotEmpty()) {
                         annotated.warnings.first()
                     } else {
@@ -397,11 +497,20 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(applyDetectedSemesterMeta = enabled) }
     }
 
-    fun setConfirmedStartDate(isoDate: String) {
+    fun setApplyDetectedTimeSlots(enabled: Boolean) {
+        _uiState.update { it.copy(applyDetectedTimeSlots = enabled) }
+    }
+
+    fun setConfirmedStartDate(isoDate: String, adoptedOfficial: Boolean = false) {
         val aligned = DateTimeUtils.parseDate(isoDate)
             ?.let { DateTimeUtils.formatDate(DateTimeUtils.mondayOf(it)) }
             ?: isoDate
-        _uiState.update { it.copy(confirmedStartDateIso = aligned) }
+        _uiState.update {
+            it.copy(
+                confirmedStartDateIso = aligned,
+                startDateManuallyPickedInPreview = !adoptedOfficial
+            )
+        }
     }
 
     fun clearError() {
@@ -430,17 +539,34 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
             _uiState.update { it.copy(isCommitting = true, errorMessage = null) }
             try {
                 val semester = repository.ensureInitialized()
+                val snapshotState = _uiState.value
+                val shouldApplySlots = snapshotState.applyDetectedTimeSlots && currentPreview.detectedTimeSlots.isNotEmpty()
                 val summary = repository.commitImport(
                     semesterId = semester.id,
                     preview = currentPreview,
-                    mode = _uiState.value.importMode,
-                    applyDetectedSemesterMeta = _uiState.value.applyDetectedSemesterMeta,
-                    confirmedStartDateIso = _uiState.value.confirmedStartDateIso.takeIf { it.isNotBlank() }
+                    mode = snapshotState.importMode,
+                    applyDetectedSemesterMeta = snapshotState.applyDetectedSemesterMeta,
+                    confirmedStartDateIso = snapshotState.confirmedStartDateIso.takeIf { it.isNotBlank() },
+                    applyDetectedTimeSlots = shouldApplySlots,
+                    detectedTimeSlots = currentPreview.detectedTimeSlots
                 )
+                if (snapshotState.startDateManuallyPickedInPreview) {
+                    app.preferences.setUserCustomizedStartDate(true)
+                } else if (currentPreview.detectedStartDateIso != null &&
+                    snapshotState.confirmedStartDateIso == currentPreview.detectedStartDateIso
+                ) {
+                    app.preferences.setUserCustomizedStartDate(false)
+                }
+                if (shouldApplySlots) {
+                    app.preferences.setUserCustomizedTimeSlots(false)
+                }
                 JwxtExcelDownloader.cleanupTempDir(app.cacheDir)
                 WidgetUpdateHelper.refreshAllWidgets(app)
                 ReminderScheduler.rescheduleAllAsync(app, triggerAutoCalendarSync = true)
-                val msg = "导入成功：新增 ${summary.insertedCount} 条排课，跳过重复 ${summary.skippedDuplicateCount} 条"
+                val msg = buildString {
+                    append("导入成功：新增 ${summary.insertedCount} 条排课，跳过重复 ${summary.skippedDuplicateCount} 条")
+                    if (shouldApplySlots) append("，已同步 ${currentPreview.detectedTimeSlots.size} 节作息")
+                }
                 _uiState.update {
                     it.copy(
                         isCommitting = false,
