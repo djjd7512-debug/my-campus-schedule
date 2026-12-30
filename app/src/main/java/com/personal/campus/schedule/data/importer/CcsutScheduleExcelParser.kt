@@ -2,6 +2,7 @@ package com.personal.campus.schedule.data.importer
 
 import com.personal.campus.schedule.domain.model.ImportCourseCandidate
 import com.personal.campus.schedule.domain.model.ImportPreviewResult
+import com.personal.campus.schedule.domain.model.ScheduleFieldNormalizer
 import com.personal.campus.schedule.util.WeekMaskUtils
 
 /**
@@ -340,8 +341,8 @@ object CcsutScheduleExcelParser {
                 entries.add(
                     RawSessionEntry(
                         name = cleanCourseName(name),
-                        teacher = anchor.teacher,
-                        location = location,
+                        teacher = ScheduleFieldNormalizer.cleanDisplay(anchor.teacher),
+                        location = ScheduleFieldNormalizer.cleanDisplay(location),
                         dayOfWeek = dayOfWeek,
                         startSection = startSection,
                         endSection = endSection,
@@ -388,8 +389,8 @@ object CcsutScheduleExcelParser {
                 entries.add(
                     RawSessionEntry(
                         name = cleanCourseName(name),
-                        teacher = teacher,
-                        location = location,
+                        teacher = ScheduleFieldNormalizer.cleanDisplay(teacher),
+                        location = ScheduleFieldNormalizer.cleanDisplay(location),
                         dayOfWeek = dayOfWeek,
                         startSection = startSection,
                         endSection = endSection,
@@ -406,7 +407,7 @@ object CcsutScheduleExcelParser {
     }
 
     private fun cleanCourseName(raw: String): String =
-        raw.trim().replace(Regex("\\s+"), " ")
+        ScheduleFieldNormalizer.cleanDisplay(raw)
 
     /**
      * Merges identical course sessions occupying adjacent sections on the same day

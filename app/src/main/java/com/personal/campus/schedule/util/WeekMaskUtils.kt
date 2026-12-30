@@ -110,8 +110,8 @@ object WeekMaskUtils {
         }
 
         var mask = 0L
-        val rangeRegex = Regex("""(\d{1,2})\s*-\s*(\d{1,2})""")
-        val singleRegex = Regex("""\d{1,2}""")
+        val rangeRegex = Regex("""(\d+)\s*-\s*(\d+)""")
+        val singleRegex = Regex("""\d+""")
 
         for (seg in segments) {
             val segParity = when {
@@ -123,8 +123,11 @@ object WeekMaskUtils {
             if (rangeMatch != null) {
                 val a = rangeMatch.groupValues[1].toIntOrNull() ?: continue
                 val b = rangeMatch.groupValues[2].toIntOrNull() ?: continue
-                val start = minOf(a, b).coerceAtLeast(1)
-                val end = maxOf(a, b).coerceAtMost(MAX_WEEK)
+                val lo = minOf(a, b)
+                val hi = maxOf(a, b)
+                if (hi < 1 || lo > MAX_WEEK) continue
+                val start = lo.coerceAtLeast(1)
+                val end = hi.coerceAtMost(MAX_WEEK)
                 for (w in start..end) {
                     val matchesParity = when (segParity) {
                         1 -> w % 2 == 1
@@ -145,7 +148,7 @@ object WeekMaskUtils {
         }
 
         // Fallback if whole string had no commas and globalLower had a pattern missed above
-        if (mask == 0L && globalLower.isNotEmpty()) {
+        if (mask == 0L && globalLower.isNotEmpty() && !rangeRegex.containsMatchIn(globalLower)) {
             singleRegex.findAll(globalLower).forEach { m ->
                 m.value.toIntOrNull()?.let { mask = addWeek(mask, it) }
             }

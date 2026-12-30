@@ -456,3 +456,34 @@ gradle testDebugUnitTest --rerun-tasks --console=plain \
 - [ ] **⏳ 待真机验收 — 中国大陆纯无代理网络下的在线更新体验**：请在关闭代理的手机流量或校园网下，从已安装的 V1.4.0/V1.4.1 客户端测试「检查更新」、切换「自动选择 / EdgeOne 镜像 / gh-proxy.com / 官方直连」及 APK 下载速度与安装确认流程。
 - [ ] **⏳ 待真机验收 — 旧版 V1.4.0 客户端检测并下载安装 V1.4.1**：在已安装 V1.4.0 的真机上确认收到 V1.4.1 稳定版提示、通过五重签名校验并由系统安装器覆盖升级，升级后原有课表、开学日、作息、日历映射与设置完好留存。
 - [ ] **⏳ 待真机验收 — 真机高刷屏（90/120Hz）底部液态玻璃导航栏 1:1 拖拽手感**：慢速横向拖动观察水滴是否与手指 1:1 同步、快速来回变向、拉至左右边界弹性阻尼与松手回弹、系统边缘返回手势打断拖动（`ACTION_CANCEL`）后是否正确回原页，以及浅/深色模式玻璃通透质感。
+
+
+---
+
+## 18. V1.5.0 课表数据可靠性与独立多学期架构验收（已执行并通过）
+
+在独立开发分支 `feat/v1.5.0-diff-sync-data-protection` 上基于 V1.4.1（`master @ 5f7e712`）完成第一阶段（差异同步与数据保护）与第二阶段（独立多学期、Room v3 迁移与全模块联动）开发，升级至 `versionCode = 12` / `versionName = "1.5.0"`，签名证书指纹保持历史一致（`47a5fe21543acd9e2800f0d0e89399ffca6ad8d752955c1bdb84b8d1f7da7311`）。
+
+### 18.1 自动化测试、数据迁移与覆盖升级验证矩阵
+
+| 类别 | 检查项 | 结果 | 实测详情 |
+| --- | --- | --- | --- |
+| JVM 单元测试 | 重复同步幂等、未变课程 ID 保留、教室/教师/时间/周次变化识别 | **PASS** | `V150DiffSyncAndDataProtectionUnitTest` 验证零变更精确匹配保留原 ID，精准识别 4 类变更且零误改 |
+| JVM 单元测试 | 排课拆分、合并、单双周、混合/异常周次与歧义移动拒强行合并 | **PASS** | 验证 1→N 拆分、N→1 合并、同课双时段歧义移动拆为 `REMOVED+ADDED`；同步捕获并修复 `WeekMaskUtils` 对超范围周次（`99-120周`）的 `\d{1,2}` 截断缺陷 |
+| JVM 单元测试 | JSON 与 Excel 跨渠道归一化去重 | **PASS** | 验证含全半角括号与多余空白符的 JSON/Excel 同课归一化至同一 `semanticKey()`，交替同步 0 重复 |
+| JVM 单元测试 | 多维度数据完整性守卫（含仅缺 1–2 条阻断自动删除）与校历连续性校验 | **PASS** | 验证 40% 缺失、星期整天消失、解析告警阻断删除；验证仅缺 1 条（10%）标记 `REQUIRES_REMOVAL_CONFIRMATION` 禁止自动删除；验证不连续 `zclist` 拒绝写入且缺失 `jcsjszList` 保留本地作息 |
+| JVM 单元测试 | 删全周清残留、官方学期优先与历史学期零过期提醒 | **PASS** | 验证 `allOverride == DELETE` 无条件隐藏残留单周修改；验证 L1 脚本默认优先取服务端官方 `xnxq`；验证过期历史学期 `findNextPreClassAlarm` 返回 `null` |
+| JVM 单元测试 | V1.0–V1.4.1 全量回归 | **PASS (71 passed, 3 skipped)** | 61 项历史单测 + 10 项 V1.5.0 新增单测全部通过（0 失败）；3 项 `RealExcelSampleVerificationTest` 跳过原因详见第 18.2 节 |
+| 模拟器仪器测试 | Room SQLite 差异同步、ID 保留、JSON/Excel 交替、防级联删除与备注保留 | **PASS** | `V150DiffSyncAndDataProtectionInstrumentedTest` 验证 2 条单周调课与手动课程、课程备注在交替同步与教室更新后 100% 留存，ID 完整不变 |
+| 模拟器仪器测试 | 官方取消冲突禁静默转手动、部分数据拦删、删全周清残留、事务失败回滚 | **PASS** | 验证 `RemovedCourseConflictPolicy.UNDECIDED` 拒绝静默转手动，显式选择 `KEEP_AS_MANUAL` 才保留；验证部分数据 `blockedDeleteCount=3`；验证删全周后第 5 周为空；验证 Room 事务异常后完整回滚 |
+| 模拟器仪器测试 | **真实 V1.4.1 Room v2 脱敏库副本 → Room v3 非破坏性迁移（`MIGRATION_2_3`）** | **PASS** | `V150MultiSemesterAndMigrationInstrumentedTest` 构造真实磁盘 V1.4.1 v2 SQLite 脱敏库（含 2 课程/3 排课/手动课/2 条调课/备注与颜色/自定义作息/2 条系统日历映射），升级至 v3 后全部 ID、数据、映射及旧版自定义保护标记 100% 零损保留 |
+| 模拟器仪器测试 | 独立多学期创建/隔离/空新学期、MANUAL 与 IMPORTED 归属隔离、多轮拆分调课不串课 | **PASS** | 验证同步新学期自动新建独立记录不覆盖旧学期、按学期独立保护开学日与作息、支持空新学期；验证同名同师手动课与导入课分属不同 `CourseEntity` 互不污染；验证拆分后第 6 周调课准确归属原课程 |
+| 模拟器仪器测试 | 浏览历史学期与提醒学期分离、零过期提醒、历史日历映射零误删 | **PASS** | 验证切换浏览历史学期后 `getCurrentReminderSemesterSnapshot()` 保持当前学期不变、历史学期零课前提醒、历史 `calendar_event_mappings` 完好留存 |
+| 模拟器仪器测试 | V1.1.5–V1.4.1 全量历史仪器测试回归 | **PASS (36/36)** | 26 项历史仪器测试 + 10 项 V1.5.0 新增仪器测试全部通过（0 失败，0 跳过） |
+| 同签名覆盖安装 | **真实 V1.4.1 (`vc=11`) → V1.5.0 (`vc=12`) 模拟器覆盖安装** | **PASS** | `adb install -r` 覆盖升级成功，签名指纹一致，`MainActivity` 冷/热启动正常，`UpgradeFatalCount=0` |
+| Release 构建与安全审计 | `lintVitalRelease` + `assembleRelease` + `aapt2` / `apksigner` / 隐私审计 | **PASS** | `app-release.apk` **2,165,707 B（2.07 MB）**，SHA-256 `116ffbd75c4b140ceb8515eabc3514ec6339c2499ee6104c23cfe288937e0770`，签名指纹 `47a5fe21543acd9e2800f0d0e89399ffca6ad8d752955c1bdb84b8d1f7da7311`，138 条目，`PrivacyBadCount=0`，`GitPrivacyBadCount=0`，`HasOverlayPerm=False`，0 LintVital 错误 |
+
+### 18.2 未执行/跳过的验证项及真实原因声明（严禁虚报通过）
+
+1. **`RealExcelSampleVerificationTest`（3 项 SKIPPED）**：本机工作区与项目目录严格遵守隐私红线，未保存任何个人真实教务 `.xlsx` 样本文件（全盘工作区检索 0 个 `.xlsx`/`.xls` 文件），因此该 3 项外部样本测试在未传入 `-DoriginalExcelPath` / `-DmodifiedExcelPath` 时按 `Assume` 机制跳过；所有核心解析器路径已由合成 `.xlsx`/`.xls` 单测（`CcsutExcelParserTest` 4/4）与 JSON/Excel 归一化互操作测试完整覆盖。
+2. **⏳ 待真机实测 — 真实校园网/线上教务接口与原生短信登录**：开发阶段未向学校服务器发起任何未授权请求，V1.4.0 原生短信登录、V1.4.1 中国大陆纯无代理网络下的在线更新多源切换，以及 V1.5.0 真实多学期跨学年在线同步均需本人使用真机账号在真实网络环境下最终验收。

@@ -258,3 +258,32 @@ V1.4.1 严格聚焦两项核心稳定性与交互修复（`versionCode=11` / `ve
    - 抽离纯 Kotlin 几何与物理引擎 `LiquidNavDragMath`：正常标签中心区间 `[minCenterPx, maxCenterPx]` 内 `mapFingerXToLensCenterX()` 实现严格 **1:1 恒等映射（`Δlens == Δfinger`）** 且 `barTranslateX == 0f`；越过左右边界后方启柔和 `tanh` 橡皮筋阻尼与胶囊弹性拉伸；
    - 拖拽激活期间通过 Draw/GraphicsLayer 阶段读取的 `mutableFloatStateOf` 同步更新水滴坐标与轻量化帧率无关平滑形变（零重组、零每帧协程启动）；
    - 通过 `try / finally` 完整处理正常松手与 Android `ACTION_CANCEL`：松手前使用 `CoroutineStart.UNDISPATCHED` 先将 `Animatable` 同步至精确松手坐标再切回弹簧驱动（零 1 帧跳变），并结合速度投影自然吸附至目标标签或安全回滚至原标签。
+
+
+---
+
+## 15. V1.5.0 课表数据可靠性重构与独立多学期架构
+
+V1.5.0 升级至 `versionCode = 12` / `versionName = "1.5.0"`，将 Room 数据库非破坏性升级至 `version = 3`（导出 `app/schemas/.../3.json`，注册 `MIGRATION_1_2` 与 `MIGRATION_2_3`，严禁破坏性迁移），同时完整保留 V1.4.1 已验证的原生认证、L1/L2/L3 同步、液态玻璃 1:1 导航栏、日历联动、节日/人文关怀提醒及多源更新镜像机制。
+
+### 15.1 结构化差异同步与本地数据保护（`ScheduleDiffEngine.kt`、`ScheduleRepository.kt`）
+
+1. **三阶段差异匹配引擎（`ScheduleDiffEngine.computeDiff`）**：
+   - 统一通过 `ScheduleFieldNormalizer` 归一化空白符与全半角标点，确保 L1 JSON 与 L2/本地 Excel 跨渠道交替同步零重复；
+   - **Pass 1（精确匹配）**：未发生变化排课直接标记 `UNCHANGED`，零写盘、100% 保留原有 `CourseSessionEntity.id` 与 `CourseEntity.id`；
+   - **Pass 2（同槽变更/拆分/合并）**：精准识别教室调整（`LOCATION_CHANGED`）、教师变更（`TEACHER_CHANGED`）、周次变化（`WEEKS_CHANGED`）、多项变更（`MULTI_FIELD_UPDATED`）、1→N 拆分（`SPLIT`）与 N→1 合并（`MERGED`）；原地 `UPDATE` 避免触发 `course_overrides` 外键级联删除；
+   - **Pass 3（时间/节次调整）**：仅在同课程、同教师、周次重叠且双向唯一最优时匹配为 `TIME_CHANGED`；歧义移动严格拒绝强行合并，安全拆为 `REMOVED + ADDED`。
+2. **多维度数据完整性守卫（`DataCompletenessEvaluator`）**：
+   - 摒弃单一 50% 课程数阈值，结合空数据、解析告警、`>= 25%` 或 `>= 3` 条移除、`>= 25%` 独立课程缺失、原有活跃星期整天消失、最大周次骤降及校历周次连续性校验判定完整性；
+   - 即使仅缺失 1–2 条课程，因教务接口不提供服务端完整性证明，标记为 `REQUIRES_REMOVAL_CONFIRMATION`，强制人工确认且禁止自动破坏性删除（`allowAutoDelete = false`）。
+3. **显式冲突处理与所有权隔离**：
+   - 官方变更与本地调课冲突提供 `ConflictResolutionPolicy`（`KEEP_LOCAL_OVERRIDES` / `ACCEPT_OFFICIAL_OVERWRITE`）；
+   - 官方取消课程但本地存在调课时，强制用户通过 `RemovedCourseConflictPolicy` 在 `ACCEPT_CANCELLATION`（移除且不再提醒）与 `KEEP_AS_MANUAL`（显式保留为手动课程）之间二选一，默认 `UNDECIDED` 拒绝静默转手动；
+   - 严格隔离 `MANUAL` 与 `IMPORTED` 课程的 `CourseEntity` 归属，杜绝编辑手动课污染导入课或反向污染；
+   - 修复删除全部周次后单周修改残留：`ScheduleRepository.deleteSession(ALL_WEEKS)` 清理单周补丁，`ResolveWeekScheduleUseCase` 在 `allOverride == DELETE` 时无条件跳过。
+
+### 15.2 独立多学期管理与 Room v3 迁移（`SemesterEntity`、`MIGRATION_2_3`）
+
+- **Room v2 → v3 增量列**：`semesters` 表新增 `semesterCode`（官方规范学期码，加索引）、`userCustomizedStartDate`、`userCustomizedTimeSlots`（按学期独立的自定义保护标记）与 `isCurrentForReminder`（明确区分「当前正在浏览的学期 `isActive`」与「实际驱动今日日程/桌面小组件/课前与明日提醒/系统日历自动同步的学期 `isCurrentForReminder`」）；
+- **官方学期优先与零混入**：`JwxtApiSyncScripts.buildL1JsonSyncScript()` 默认不携带由本机月份猜测的 `?xnxq=` 参数，优先读取教务服务端当前官方 `xnxq`；导入/同步时优先按 `semesterCode` 路由至对应学期，遇到新学期时在单事务内新建独立 `SemesterEntity`（含空新学期支持），绝不覆盖、重命名或混入旧学期；
+- **跨模块安全联动**：切换浏览历史学期时，周课表展示非当前提醒学期提示栏并支持一键返回；今日日程、桌面小组件、提醒调度/接收器与系统日历自动同步均读取 `currentReminderSemester`，历史学期过期课程零提醒，日历映射按 `semesterId` 独立增量同步不误删历史事件。

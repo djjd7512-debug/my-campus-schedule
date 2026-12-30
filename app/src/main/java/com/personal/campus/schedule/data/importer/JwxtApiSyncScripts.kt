@@ -25,14 +25,17 @@ object JwxtApiSyncScripts {
      */
     fun buildL1JsonSyncScript(
         runId: Int,
-        preferredXnxq: String = JwxtSyncStateMachine.inferCurrentXnxq(),
-        requestTimeoutMs: Int = DEFAULT_REQUEST_TIMEOUT_MS
+        preferredXnxq: String = "",
+        requestTimeoutMs: Int = DEFAULT_REQUEST_TIMEOUT_MS,
+        fallbackXnxq: String = JwxtSyncStateMachine.inferCurrentXnxq()
     ): String {
-        val safeXnxq = preferredXnxq.replace(Regex("""[^0-9A-Za-z_-]"""), "")
+        val safePreferred = preferredXnxq.replace(Regex("""[^0-9A-Za-z_-]"""), "")
+        val safeFallback = fallbackXnxq.replace(Regex("""[^0-9A-Za-z_-]"""), "")
         return """
             (function() {
                 var RUN_ID = $runId;
-                var PREFERRED_XNXQ = '$safeXnxq';
+                var PREFERRED_XNXQ = '$safePreferred';
+                var FALLBACK_XNXQ = '$safeFallback';
                 var REQ_TIMEOUT_MS = $requestTimeoutMs;
                 var ALLOWED_PATHS = {
                     '/admin/xsd/pkgl/xskb/queryKbForXsd': true,
@@ -150,8 +153,10 @@ object JwxtApiSyncScripts {
                 }
 
                 function probeQueryKbPath(basePath) {
-                    var q = PREFERRED_XNXQ ? ('xnxq=' + encodeURIComponent(PREFERRED_XNXQ)) : '';
-                    return safeFetchText(basePath, q).then(function(r1) {
+                    // Prefer official server-selected semester (no ?xnxq=) unless caller explicitly requested a specific term
+                    var firstQuery = PREFERRED_XNXQ ? ('xnxq=' + encodeURIComponent(PREFERRED_XNXQ)) : '';
+                    var secondQuery = PREFERRED_XNXQ ? '' : (FALLBACK_XNXQ ? ('xnxq=' + encodeURIComponent(FALLBACK_XNXQ)) : '');
+                    return safeFetchText(basePath, firstQuery).then(function(r1) {
                         if (isCrossOriginOrLoginResp(r1)) {
                             throw { kind: 'http_status', status: r1.status, url: r1.url, snippet: r1.text.slice(0, 320) };
                         }
@@ -162,8 +167,10 @@ object JwxtApiSyncScripts {
                         if (m1.xhid && m1.xnxq) {
                             return { notFound: false, res: r1, meta: m1, path: basePath };
                         }
-                        // Fallback without ?xnxq= parameter (lets server supply active term)
-                        return safeFetchText(basePath, '').then(function(r2) {
+                        if (secondQuery === firstQuery) {
+                            return { notFound: false, res: r1, meta: null, path: basePath };
+                        }
+                        return safeFetchText(basePath, secondQuery).then(function(r2) {
                             if (isCrossOriginOrLoginResp(r2)) {
                                 throw { kind: 'http_status', status: r2.status, url: r2.url, snippet: r2.text.slice(0, 320) };
                             }

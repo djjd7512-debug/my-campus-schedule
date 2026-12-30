@@ -81,7 +81,12 @@ class TodayViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private val activeDataFlow = repository.activeSemesterFlow.flatMapLatest { semester ->
+    private val activeDataFlow = combine(
+        repository.currentReminderSemesterFlow,
+        repository.activeSemesterFlow
+    ) { reminderSem, viewingSem ->
+        reminderSem ?: viewingSem
+    }.flatMapLatest { semester ->
         if (semester == null) {
             flowOf(null)
         } else {

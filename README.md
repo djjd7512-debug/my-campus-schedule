@@ -1,4 +1,4 @@
-# 我的课表（MyCampusSchedule V1.4.1 · 多源在线更新容错与液态玻璃 1:1 拖拽精修）
+# 我的课表（MyCampusSchedule V1.5.0 · 课表数据可靠性与独立多学期架构）
 
 一款面向**长沙工业学院**学生的原生离线优先 Android 课表与校园生活助手应用，采用 **Kotlin + Jetpack Compose + 自研 Liquid Glass 设计系统 + Room + DataStore + CalendarContract + WorkManager** 独立构建。
 
@@ -14,9 +14,19 @@
 
 感谢原项目作者的开发工作，为本项目提供了宝贵的思路与参考。
 
-## 核心特性（V1.4.1）
+## 核心特性（V1.5.0）
 
-- **GitHub 在线更新多源容错与线路选择（V1.4.1 新增）**：
+- **结构化差异同步与本地数据保护（V1.5.0 新增）**：
+  - **精准差异识别与稳定 ID 保留**：新增 `ScheduleDiffEngine`，精准识别新增、取消、时间/节次调整、教室调整、教师变更、周次变化以及排课拆分（1→N）与合并（N→1）；未发生变化排课 100% 保留原有 Room 数据库 ID（零写盘），彻底摒弃全量删库重建式同步，保证重复同步幂等性及 `course_overrides` / `calendar_event_mappings` 长期稳定；
+  - **JSON 与 Excel 跨渠道去重**：统一 `ScheduleFieldNormalizer` 归一化两渠道空白符与全半角符号，交替使用 L1 JSON 接口与 L2/本地 Excel 同步零重复；对歧义移动拒绝强行合并；
+  - **防级联删除与显式冲突决策**：彻底修复替换旧排课时级联删除手动调课记录的问题，严格隔离 `MANUAL` 与 `IMPORTED` 课程的 `CourseEntity` 归属；当官方变更或取消课程与本地调课冲突时，显式提供冲突处理选择（官方取消课程含本地修改时**绝不默认静默转为仍触发提醒的手动课程**，须由用户明确选择「接受官方取消」或「保留为手动课程」）；修复删除全部周次后单周修改课程残留问题；
+  - **多维度数据完整性守卫**：摒弃单一 50% 课程数阈值，综合检测空数据、解析告警、数量/比例下降、独立课程缺失、活跃星期消失及周次坍缩；即使仅缺失 1–2 条课程，缺少完整性证据时亦禁止自动破坏性删除并要求人工确认；全链路在 Room 单事务中原子提交/回滚。
+- **独立多学期管理与跨模块联动（V1.5.0 新增，Room v3 非破坏性迁移）**：
+  - **官方学期标识优先**：优先采用教务系统返回的官方学期标识建立独立 `SemesterEntity` 记录（`semesterCode`），不再仅凭设备当前月份猜测；同步新学期时自动新建独立学期，绝不覆盖、重命名或混入旧学期课表，并优雅支持尚未排课的空新学期；
+  - **按学期完全独立保存**：各学期的课程、排课、开学日期、总周数、作息时间、手动调课及「用户自定义开学日/作息」保护标记均按学期独立持久化（Room `MIGRATION_2_3` 非破坏性升级，100% 保留 V1.4.1 历史数据）；
+  - **区分「正在查看学期」与「当前提醒学期」**：周课表顶部与设置页提供液态玻璃风格多学期切换与管理入口；浏览历史学期时，今日课程、我的日程、桌面小组件、课前/明日提醒及系统日历自动同步始终遵循当前提醒学期，绝不触发过期课程提醒，切换学期亦不误删历史系统日历事件或个人日程。
+
+- **GitHub 在线更新多源容错与线路选择（V1.4.1）**：
   - **版本检测与 APK 下载独立多源容错**：保留 GitHub 官方直连，并经实测接入 `edgeone.gh-proxy.com`、`gh-proxy.com`、`gh-proxy.org`、`hk.gh-proxy.com`（同时支持 API/Atom 检测与全量 APK SHA-256 一致下载）及独立第三方 APK 下载备用源 `ghfile.geekertao.top`、`gh.dpik.top`（仅用于 APK 下载，绝不误用于 GitHub API 检测）；
   - **自动择优、并发对冲与最近可用线路缓存**：默认「自动选择」零手动配置；版本检测采用分波并发对冲（Hedged Race）与紧凑超时（单路由连接 3.5s / 读取 5s / 总超时 18s），避免国内无代理环境下苦等官方直连长时间超时；API 遇共享 IP HTTP 403 限流时自动降级至 `releases.atom` 备用通道；下载遇 HTML 落地页陷阱或残缺包在首块即拦截并自动切换下一线路；
   - **安全信任边界不降级**：完整保留五重校验（体积 + ZIP/APK 结构 + SHA-256 + 包名 + 防降级版本号 + **本机已安装数字签名 SHA-256 一致性**），**绝不以镜像提供的 SHA-256 作为唯一信任依据**，严格校验 HTTPS 重定向、封禁回环/私网 SSRF 与 80MB 体积上限，且绝不向任何镜像发送教务账号、Cookie、Token 或个人信息；
@@ -99,9 +109,9 @@ app/
   src/main/java/com/personal/campus/schedule/
     data/
       local/
-        entity/       # Room v2 实体：Semester / Course / CourseSession / TimeSlot / CourseOverride / CalendarEventMapping
+        entity/       # Room v3 实体：Semester（含 semesterCode/按学期自定义保护/提醒学期标记）/ Course / CourseSession / TimeSlot / CourseOverride / CalendarEventMapping
         dao/          # ScheduleDao
-        database/     # ScheduleDatabase（含 MIGRATION_1_2 非破坏性迁移）
+        database/     # ScheduleDatabase（含 MIGRATION_1_2 与 MIGRATION_2_3 非破坏性迁移）
       auth/         # V1.4.0 原生统一身份认证契约、状态机、同源脚本与严格 JS Bridge 安全守卫
       calendar/     # SystemCalendarManager & CourseCalendarSyncPlanner（CalendarContract 读写与映射去重）
       importer/       # .xlsx / .xls 读取器、长沙工业学院课表解析器、L1 同源 JSON 脚本与三级容错同步状态机

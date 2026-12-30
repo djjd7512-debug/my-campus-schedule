@@ -73,6 +73,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.personal.campus.schedule.data.local.entity.SemesterEntity
 import com.personal.campus.schedule.data.local.entity.SessionSource
 import com.personal.campus.schedule.data.local.entity.TimeSlotEntity
 import com.personal.campus.schedule.domain.model.EditScope
@@ -112,6 +113,7 @@ fun WeekScheduleScreen(
     val glassColors = LocalLiquidGlassColors.current
 
     var showWeekPicker by remember { mutableStateOf(false) }
+    var showSemesterPicker by remember { mutableStateOf(false) }
     var selectedDetailItem by remember { mutableStateOf<ScheduledCourseItem?>(null) }
     var editorRequest by remember { mutableStateOf<EditorRequest?>(null) }
     var deleteConfirmItem by remember { mutableStateOf<ScheduledCourseItem?>(null) }
@@ -140,11 +142,13 @@ fun WeekScheduleScreen(
             selectedWeek = state.selectedWeek,
             totalWeeks = totalWeeks,
             semesterName = semester?.name,
+            hasMultipleSemesters = state.allSemesters.size > 1,
             weekState = state.currentWeekStatus.state,
             isViewingCurrentWeek = isViewingCurrentWeek,
             onPrevWeek = { viewModel.previousWeek() },
             onNextWeek = { viewModel.nextWeek() },
             onOpenWeekPicker = { showWeekPicker = true },
+            onOpenSemesterPicker = { showSemesterPicker = true },
             onBackToCurrentWeek = { viewModel.backToCurrentWeek() },
             onOpenSync = onOpenSync,
             onOpenImport = onOpenImport,
@@ -157,6 +161,43 @@ fun WeekScheduleScreen(
                 )
             }
         )
+
+        // Subtle Liquid Glass banner when browsing a historical / non-reminder semester
+        if (state.isViewingNonReminderSemester && semester != null) {
+            LiquidGlassSurface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 3.dp),
+                shape = RoundedCornerShape(16.dp),
+                style = GlassSurfaceStyle.CARD,
+                elevation = 3.dp,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "正在浏览非当前提醒学期（今日日程与提醒仍按「${state.currentReminderSemester?.name}」运行）",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = glassColors.textSecondary,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        text = "回当前学期",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = glassColors.accent,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(glassColors.accentSoft)
+                            .clickable { viewModel.returnToCurrentReminderSemester() }
+                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
+            }
+        }
 
         // Optional sync completion glass banner
         syncBannerMessage?.let { msg ->
@@ -456,12 +497,21 @@ fun WeekScheduleScreen(
                                 )
                             }
                             Text(
-                                text = "第 ${state.selectedWeek} 周暂无课程",
+                                text = if (state.semesterSessionCount == 0) {
+                                    "「${semester?.name ?: "当前学期"}」暂无课程"
+                                } else {
+                                    "第 ${state.selectedWeek} 周暂无课程"
+                                },
                                 style = MaterialTheme.typography.titleMedium,
-                                color = glassColors.textPrimary
+                                color = glassColors.textPrimary,
+                                textAlign = TextAlign.Center
                             )
                             Text(
-                                text = "可在线同步教务课表、导入 Excel，或轻点空格添加课程。",
+                                text = if (state.semesterSessionCount == 0) {
+                                    "该学期目前为空，可在线同步、导入 Excel 或手动添加课程，不会影响其他已保存学期。"
+                                } else {
+                                    "可在线同步教务课表、导入 Excel，或轻点空格添加课程。"
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = glassColors.textSecondary,
                                 textAlign = TextAlign.Center
@@ -500,6 +550,24 @@ fun WeekScheduleScreen(
                 showWeekPicker = false
             },
             onDismiss = { showWeekPicker = false }
+        )
+    }
+
+    // Multi-semester switcher glass sheet
+    if (showSemesterPicker) {
+        SemesterSwitcherGlassSheet(
+            semesters = state.allSemesters,
+            viewingSemesterId = semester?.id ?: -1L,
+            reminderSemesterId = state.currentReminderSemester?.id ?: -1L,
+            sessionCountBySemester = state.sessionCountBySemester,
+            onSwitchViewing = { id ->
+                viewModel.switchViewingSemester(id)
+                showSemesterPicker = false
+            },
+            onSetReminder = { id ->
+                viewModel.setCurrentReminderSemester(id)
+            },
+            onDismiss = { showSemesterPicker = false }
         )
     }
 
@@ -625,11 +693,13 @@ private fun WeekFloatingHeader(
     selectedWeek: Int,
     totalWeeks: Int,
     semesterName: String?,
+    hasMultipleSemesters: Boolean,
     weekState: SemesterTimeState,
     isViewingCurrentWeek: Boolean,
     onPrevWeek: () -> Unit,
     onNextWeek: () -> Unit,
     onOpenWeekPicker: () -> Unit,
+    onOpenSemesterPicker: () -> Unit,
     onBackToCurrentWeek: () -> Unit,
     onOpenSync: () -> Unit,
     onOpenImport: () -> Unit,
@@ -734,14 +804,31 @@ private fun WeekFloatingHeader(
                         }
                     }
                     if (!semesterName.isNullOrBlank()) {
-                        Text(
-                            text = semesterName,
-                            fontSize = 10.sp,
-                            lineHeight = 12.sp,
-                            color = glassColors.textSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        Row(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .clickable(onClick = onOpenSemesterPicker)
+                                .padding(horizontal = 4.dp, vertical = 0.5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = semesterName,
+                                fontSize = 10.sp,
+                                lineHeight = 12.sp,
+                                color = glassColors.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (hasMultipleSemesters) {
+                                Icon(
+                                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                                    contentDescription = "切换学期",
+                                    tint = glassColors.accent,
+                                    modifier = Modifier.size(12.dp)
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -1420,6 +1507,116 @@ private fun DetailGlassRow(
                 fontWeight = FontWeight.Medium,
                 color = glassColors.textPrimary
             )
+        }
+    }
+}
+
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SemesterSwitcherGlassSheet(
+    semesters: List<SemesterEntity>,
+    viewingSemesterId: Long,
+    reminderSemesterId: Long,
+    sessionCountBySemester: Map<Long, Int>,
+    onSwitchViewing: (Long) -> Unit,
+    onSetReminder: (Long) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val glassColors = LocalLiquidGlassColors.current
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = glassColors.sheetFillTop,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        dragHandle = { GlassSheetHandle() }
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 18.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = "切换学期",
+                style = MaterialTheme.typography.titleLarge,
+                color = glassColors.textPrimary
+            )
+            Text(
+                text = "切换仅改变当前查看的周课表；提醒、今日日程与小组件始终遵循「当前提醒学期」，浏览历史学期不会触发过期提醒。",
+                style = MaterialTheme.typography.bodySmall,
+                color = glassColors.textSecondary
+            )
+            val ordered = semesters.sortedWith(
+                compareByDescending<SemesterEntity> { it.semesterCode.ifBlank { it.name } }
+                    .thenByDescending { it.id }
+            )
+            for (sem in ordered) {
+                val isViewing = sem.id == viewingSemesterId
+                val isReminder = sem.id == reminderSemesterId
+                val count = sessionCountBySemester[sem.id] ?: 0
+                LiquidGlassSurface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onSwitchViewing(sem.id) },
+                    shape = RoundedCornerShape(20.dp),
+                    style = if (isViewing) GlassSurfaceStyle.TINTED_ACCENT else GlassSurfaceStyle.CARD,
+                    elevation = if (isViewing) 6.dp else 2.dp,
+                    contentPadding = PaddingValues(14.dp)
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = sem.name,
+                                style = MaterialTheme.typography.titleSmall,
+                                color = glassColors.textPrimary,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (isViewing) {
+                                LiquidGlassBadge(text = "正在查看", tint = glassColors.accent)
+                            }
+                            if (isReminder) {
+                                LiquidGlassBadge(text = "当前提醒", tint = glassColors.accentSecondary)
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "开学 ${sem.startDate} · ${sem.totalWeeks}周 · ${count}节排课",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = glassColors.textSecondary
+                            )
+                            if (!isReminder) {
+                                Text(
+                                    text = "设为当前提醒",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = glassColors.accent,
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(glassColors.accentSoft)
+                                        .clickable { onSetReminder(sem.id) }
+                                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(8.dp))
         }
     }
 }
