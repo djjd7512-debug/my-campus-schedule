@@ -1,6 +1,7 @@
 package com.personal.campus.schedule
 
 import com.personal.campus.schedule.data.importer.ExcelBinaryFormat
+import com.personal.campus.schedule.data.importer.JwxtAutoSyncScripts
 import com.personal.campus.schedule.data.importer.JwxtExcelDownloader
 import com.personal.campus.schedule.data.importer.JwxtOnlineImportConfig
 import com.personal.campus.schedule.data.importer.JwxtPageCategory
@@ -72,9 +73,16 @@ class JwxtSyncFlowTest {
     @Test
     fun urlClassifierAndShortcutFallbackWorkAsExpected() {
         assertEquals(JwxtPageCategory.AUTH_LOGIN, JwxtSyncStateMachine.classifyUrl("https://auth.ccsut.cn/backstage/cas/login"))
+        assertEquals(JwxtPageCategory.AUTH_LOGIN, JwxtSyncStateMachine.classifyUrl("https://tls.ccsut.cn/admin/login"))
         assertEquals(JwxtPageCategory.GATEWAY, JwxtSyncStateMachine.classifyUrl("https://zts.ccsut.cn/portal/shortcut.html?t=abc"))
         assertEquals(JwxtPageCategory.PORTAL_HOME, JwxtSyncStateMachine.classifyUrl("https://ehall.ccsut.cn/"))
-        assertEquals(JwxtPageCategory.JWXT_APP, JwxtSyncStateMachine.classifyUrl("https://tls.ccsut.cn/admin?sfjrxk=1"))
+        assertEquals(JwxtPageCategory.JWXT_HOME, JwxtSyncStateMachine.classifyUrl("https://tls.ccsut.cn/admin?sfjrxk=1"))
+        assertEquals(JwxtPageCategory.JWXT_HOME, JwxtSyncStateMachine.classifyUrl("https://tls.ccsut.cn/admin/indexMain/d8184de78b624cffb8abb3cad774121d"))
+        assertEquals(JwxtPageCategory.JWXT_SCHEDULE_PAGE, JwxtSyncStateMachine.classifyUrl("https://tls.ccsut.cn/admin/pkgl/xskb/queryKbForXsd"))
+        assertEquals(JwxtPageCategory.JWXT_SCHEDULE_PAGE, JwxtSyncStateMachine.classifyUrl("https://tls.ccsut.cn/admin/pkgl/xskb/printKb"))
+        assertEquals(JwxtPageCategory.JWXT_APP, JwxtSyncStateMachine.classifyUrl("https://tls.ccsut.cn/admin/caslogin"))
+        assertTrue(JwxtSyncStateMachine.isPrintSubpageUrl("https://tls.ccsut.cn/admin/pkgl/xskb/printKb?xnxq=2026-2027-1"))
+        assertFalse(JwxtSyncStateMachine.isPrintSubpageUrl("https://tls.ccsut.cn/admin/pkgl/xskb/queryKbForXsd"))
 
         assertTrue(JwxtOnlineImportConfig.isOfficialSchoolHost("ehall.ccsut.cn"))
         assertTrue(JwxtOnlineImportConfig.isOfficialSchoolHost("tls.ccsut.cn"))
@@ -87,6 +95,20 @@ class JwxtSyncFlowTest {
             JwxtOnlineImportConfig.JWXT_ADMIN_URL,
             JwxtOnlineImportConfig.resolveShortcutFallback(JwxtOnlineImportConfig.PERSONAL_SCHEDULE_SHORTCUT_URL)
         )
+    }
+
+    @Test
+    fun semesterNormalizationAndChangeDetectionWorksAcrossFormats() {
+        assertEquals("2026-2027-1", JwxtSyncStateMachine.normalizeSemesterKey("2026-2027学年第1学期"))
+        assertEquals("2026-2027-1", JwxtSyncStateMachine.normalizeSemesterKey("2026-2027学年第一学期"))
+        assertEquals("2026-2027-1", JwxtSyncStateMachine.normalizeSemesterKey("2026-2027-1"))
+        assertEquals("2026-2027-2", JwxtSyncStateMachine.normalizeSemesterKey("2026-2027 学年 第二学期"))
+
+        assertFalse(JwxtSyncStateMachine.isSemesterChanged("2026-2027学年第1学期", "2026-2027学年第一学期"))
+        assertFalse(JwxtSyncStateMachine.isSemesterChanged("2026-2027学年第1学期", "2026-2027-1"))
+        assertFalse(JwxtSyncStateMachine.isSemesterChanged("2026-2027学年第1学期", null))
+        assertTrue(JwxtSyncStateMachine.isSemesterChanged("2026-2027学年第1学期", "2026-2027学年第2学期"))
+        assertTrue(JwxtSyncStateMachine.isSemesterChanged("2025-2026学年第2学期", "2026-2027学年第1学期"))
     }
 
     @Test
@@ -239,10 +261,110 @@ class JwxtSyncFlowTest {
             id = 1L, targetSessionId = 10L, targetWeek = 5, operation = OverrideOperation.MODIFY
         )
         val withOverride = JwxtSyncStateMachine.evaluateSyncConfirmation(
-            preview, listOf(existingCourse), listOf(existingImported), listOf(override)
+            preview, listOf(existingCourse), listOf(existingImported), listOf(override),
+            currentSemesterName = "2026-2027学年第1学期"
         )
         assertTrue(withOverride.requiresConfirmation)
         assertEquals(1, withOverride.userOverrideCount)
+
+        // 4. Semester changed -> MUST require confirmation
+        val semesterChangedDecision = JwxtSyncStateMachine.evaluateSyncConfirmation(
+            preview.copy(detectedSemesterName = "2026-2027学年第2学期"),
+            listOf(existingCourse),
+            listOf(existingImported),
+            emptyList(),
+            currentSemesterName = "2026-2027学年第1学期"
+        )
+        assertTrue(semesterChangedDecision.requiresConfirmation)
+        assertTrue(semesterChangedDecision.semesterChanged)
+
+        // 5. Same semester formatted differently -> NO false semester-change confirmation
+        val sameSemesterVariant = JwxtSyncStateMachine.evaluateSyncConfirmation(
+            preview.copy(detectedSemesterName = "2026-2027学年第一学期"),
+            listOf(existingCourse),
+            listOf(existingImported),
+            emptyList(),
+            currentSemesterName = "2026-2027学年第1学期"
+        )
+        assertFalse(sameSemesterVariant.requiresConfirmation)
+        assertFalse(sameSemesterVariant.semesterChanged)
+
+        // 6. Manual course overlap -> MUST require confirmation
+        val manualCourse = CourseEntity(id = 2L, semesterId = 1L, name = "竞赛集训", teacher = "王老师")
+        val manualSession = CourseSessionEntity(
+            id = 20L, courseId = 2L, dayOfWeek = 2, startSection = 1, endSection = 2,
+            location = "实验楼", weekMask = WeekMaskUtils.fromRange(1, 8), source = SessionSource.MANUAL
+        )
+        val overlappingCand = ImportCourseCandidate(
+            name = "大学物理", teacher = "刘老师", location = "3-201",
+            dayOfWeek = 2, startSection = 2, endSection = 3,
+            weekMask = WeekMaskUtils.fromRange(4, 12), weekExpressionRaw = "4-12周"
+        )
+        val withManualConflict = JwxtSyncStateMachine.evaluateSyncConfirmation(
+            preview.copy(candidates = listOf(cand, overlappingCand)),
+            listOf(existingCourse, manualCourse),
+            listOf(existingImported, manualSession),
+            emptyList(),
+            currentSemesterName = "2026-2027学年第1学期"
+        )
+        assertTrue(withManualConflict.requiresConfirmation)
+        assertEquals(1, withManualConflict.manualConflictCount)
+
+        // 7. Data completeness guard: empty or drastic (>50%) course drop -> MUST require confirmation
+        val emptyPreviewDecision = JwxtSyncStateMachine.evaluateSyncConfirmation(
+            preview.copy(candidates = emptyList()),
+            listOf(existingCourse),
+            listOf(existingImported),
+            emptyList(),
+            currentSemesterName = "2026-2027学年第1学期"
+        )
+        assertTrue(emptyPreviewDecision.requiresConfirmation)
+
+        val fourImported = (1..4).map { idx ->
+            CourseSessionEntity(
+                id = 100L + idx, courseId = 1L, dayOfWeek = idx, startSection = 1, endSection = 2,
+                location = "7-北30$idx", weekMask = WeekMaskUtils.fromRange(1, 16), source = SessionSource.IMPORTED
+            )
+        }
+        val drasticDrop = JwxtSyncStateMachine.evaluateSyncConfirmation(
+            preview, // only 1 candidate vs 4 existing imported (< 50%)
+            listOf(existingCourse),
+            fourImported,
+            emptyList(),
+            currentSemesterName = "2026-2027学年第1学期"
+        )
+        assertTrue(drasticDrop.requiresConfirmation)
+    }
+
+    @Test
+    fun autoSyncScriptsMeetReliabilityAndPrivacyContracts() {
+        val locateJs = JwxtAutoSyncScripts.buildLocateMyScheduleScript(runId = 1)
+        val readyJs = JwxtAutoSyncScripts.buildWaitScheduleReadyScript(runId = 2)
+        val printJs = JwxtAutoSyncScripts.buildPrintAndExportScript(runId = 3, printSubpageOnly = false)
+        val subpageJs = JwxtAutoSyncScripts.buildPrintAndExportScript(runId = 4, printSubpageOnly = true)
+        val cancelJs = JwxtAutoSyncScripts.buildCancelScript(nextRunId = 5)
+
+        val allScripts = listOf(locateJs, readyJs, printJs, subpageJs, cancelJs)
+        for (js in allScripts) {
+            assertTrue(js.isNotBlank())
+            assertTrue("Must guard runs with cancellation token", js.contains("__ccsutSyncRunId"))
+            assertFalse("Must never rely on fixed screen coordinates", js.contains("elementFromPoint"))
+            assertFalse("Must never read cookies", js.contains("document.cookie"))
+            assertFalse("Must never read localStorage", js.contains("localStorage"))
+            assertFalse("Must never read sessionStorage", js.contains("sessionStorage"))
+            assertFalse("Must never access password inputs", js.contains("password"))
+        }
+
+        assertTrue("Locate script must support same-origin iframes", locateJs.contains("collectSameOriginDocs"))
+        assertTrue("Locate script must use MutationObserver", locateJs.contains("MutationObserver"))
+        assertTrue("Locate script must search for 我的课表", locateJs.contains("我的课表"))
+
+        assertTrue("Readiness script must use MutationObserver", readyJs.contains("MutationObserver"))
+        assertTrue("Readiness script must inspect semester & course grid", readyJs.contains("hasSemesterControl") && readyJs.contains("hasCourseGrid"))
+
+        assertTrue("Export script must support 打印 -> Excel flow", printJs.contains("打印") && printJs.contains("excel"))
+        assertTrue("Export script must exclude PDF exports", printJs.contains("pdf"))
+        assertTrue("Export script must support format radio/select dialogs", printJs.contains("trySelectExcelFormatAndConfirm"))
     }
 
     private fun buildTinySyntheticXlsx(): ByteArray {

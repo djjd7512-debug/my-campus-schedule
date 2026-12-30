@@ -308,22 +308,32 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
             preview = annotated,
             existingCourses = courses,
             existingSessions = sessions,
-            existingOverrides = overrides
+            existingOverrides = overrides,
+            currentSemesterName = semester.name
         )
         val resolvedStartDate = detectedStartDate?.takeIf { it.isNotBlank() } ?: semester.startDate
 
         if (allowAutoCommit && !decision.requiresConfirmation && annotated.candidates.isNotEmpty()) {
+            val autoMode = if (decision.removedCount > 0 && decision.userOverrideCount == 0) {
+                ImportMode.REPLACE_IMPORTED_KEEP_MANUAL
+            } else {
+                ImportMode.MERGE_SKIP_DUPLICATES
+            }
             val summary = repository.commitImport(
                 semesterId = semester.id,
                 preview = annotated,
-                mode = ImportMode.MERGE_SKIP_DUPLICATES,
+                mode = autoMode,
                 applyDetectedSemesterMeta = true,
                 confirmedStartDateIso = resolvedStartDate
             )
             JwxtExcelDownloader.cleanupTempDir(app.cacheDir)
             WidgetUpdateHelper.refreshAllWidgets(app)
-            val msg = "课表同步完成：新增 ${summary.insertedCount} 条排课，保持 ${summary.skippedDuplicateCount} 条不变"
-            diagnosticLog.record("SYNC", "无冲突自动提交完成：$msg")
+            val msg = if (autoMode == ImportMode.REPLACE_IMPORTED_KEEP_MANUAL) {
+                "课表自动同步完成：已更新 ${annotated.candidates.size} 条排课（保留个人手动课程）"
+            } else {
+                "课表自动同步完成：共 ${annotated.candidates.size} 条排课（新增 ${summary.insertedCount} 条，保持 ${summary.skippedDuplicateCount} 条不变）"
+            }
+            diagnosticLog.record("SYNC", "无冲突自动提交完成 (mode=$autoMode)：$msg")
             _uiState.update {
                 it.copy(
                     isParsing = false,

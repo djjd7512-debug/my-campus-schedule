@@ -91,3 +91,17 @@ Data Layer
 - **课前提醒与通知**：可基于 `ResolveTodayScheduleUseCase` 结合 `AlarmManager` + `BroadcastReceiver` 增加课前/早八提醒，无需修改核心表结构。
 - **ICS 日历导出**：可直接遍历当前学期已解析的 `ScheduledCourseItem` 生成 RFC 5545 `VCALENDAR`。
 - **教务系统合法导入扩展**：可作为新的 `ScheduleImportSource` 实现接入 `ImportPreviewResult` 预览与 `ScheduleRepository.commitImport()` 事务流程，保持核心 UI 与数据库层零侵入。
+
+---
+
+## 6. 教务系统全自动课表同步架构（V1.1.2）
+
+在线同步严格限定为**用户主动完成官方身份认证 + 认证后同源自动导航与官方 Excel 导出接管**，绝不绕过认证或验证码，绝不接触账号密码与 Cookie：
+
+1. **认证隔离（`JwxtSyncScreen.kt`）**：在 `auth.ccsut.cn` 与 `zts.ccsut.cn` 阶段保持原生 WebView 完全可见、零脚本注入；主窗口与 `onCreateWindow` 弹窗均强制拒绝 HTTPS 证书错误（`handler.cancel()`）。
+2. **严格会话核验（`JwxtSyncStateMachine.kt`）**：离开登录页后不直接假定登录成功，必须通过同源 `GET /admin/api/getXlzc` 返回 JSON `ret === 0` 确认有效会话；若本地 WebView 会话仍有效则免重登直接同步。
+3. **事件驱动 DOM / 同源 `iframe` 自动化（`JwxtAutoSyncScripts.kt`）**：
+   - **定位「我的课表」**：使用 `MutationObserver` + 递归同源 `iframe` 遍历定位「我的课表」入口，无匹配时回退至官方 `/admin/pkgl/xskb/queryKbForXsd`；禁止固定屏幕坐标点击。
+   - **就绪等待**：监听加载遮罩消失、学期选择器、课表网格与「打印」/导出控件均就绪后推进，不依赖盲目固定延迟。
+   - **「打印」→ Excel 两阶段导出**：优先触发显式官方 Excel 导出或点击「打印」，再通过 `MutationObserver` + 新建 `iframe` `load` 监听识别下拉菜单、Layui/Bootstrap 弹窗、格式单选框或独立打印预览子页中的 Excel 导出项（自动排除 PDF/图片/取消按钮），由既有 `DownloadListener`（含弹窗 `tempWebView`）接管并交由 V1.0 `ScheduleImporter` 解析，临时文件 `finally` 强制清理。
+4. **安全提交与冲突保护**：`JwxtSyncStateMachine.evaluateSyncConfirmation()` 对**首次导入、学期变更（含中英文格式归一比对）、本地编辑覆盖记录、手动课程时间重叠、解析告警及数据完整性异常（空表或课程数锐减超 50%）**强制要求进入预览页人工确认；常规无冲突同步在 Room 事务内原子更新、刷新桌面小组件并自动关闭 WebView 展示更新摘要；任意自动化异常均安全降级至手动辅助模式或本地 Excel 导入，永不破坏已有课表。

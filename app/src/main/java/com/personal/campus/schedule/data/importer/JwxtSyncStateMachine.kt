@@ -14,6 +14,8 @@ enum class JwxtPageCategory {
     AUTH_LOGIN,
     GATEWAY,
     PORTAL_HOME,
+    JWXT_HOME,
+    JWXT_SCHEDULE_PAGE,
     JWXT_APP,
     OTHER
 }
@@ -23,6 +25,7 @@ enum class SyncStage {
     AWAITING_USER_AUTH,
     VERIFYING_JWXT_SESSION,
     LOCATING_SCHEDULE,
+    WAITING_SCHEDULE_READY,
     EXPORTING_EXCEL,
     FALLBACK_API_SYNC,
     PARSING,
@@ -47,8 +50,10 @@ data class SyncConfirmationDecision(
     val reasons: List<String>,
     val addedCount: Int,
     val unchangedCount: Int,
+    val removedCount: Int = 0,
     val manualConflictCount: Int,
-    val userOverrideCount: Int
+    val userOverrideCount: Int,
+    val semesterChanged: Boolean = false
 )
 
 /**
@@ -90,10 +95,25 @@ object JwxtSyncStateMachine {
             }
 
             host == "tls.ccsut.cn" -> {
-                if (lower.contains("/login") && !lower.contains("caslogin")) {
-                    JwxtPageCategory.AUTH_LOGIN
-                } else {
-                    JwxtPageCategory.JWXT_APP
+                val path = runCatching { java.net.URI(lower).path.orEmpty() }.getOrDefault(lower)
+                when {
+                    path.contains("/login") && !path.contains("caslogin") -> JwxtPageCategory.AUTH_LOGIN
+
+                    path.contains("querykbforxsd") ||
+                        path.contains("/xskb") ||
+                        path.contains("/grkb") ||
+                        path.contains("/wdkb") ||
+                        path.contains("kbquery") ||
+                        path.contains("printkb") ||
+                        path.contains("dykb") -> JwxtPageCategory.JWXT_SCHEDULE_PAGE
+
+                    path == "/admin" ||
+                        path == "/admin/" ||
+                        path == "/admin/index" ||
+                        path.startsWith("/admin/indexmain") ||
+                        path.startsWith("/admin/home") -> JwxtPageCategory.JWXT_HOME
+
+                    else -> JwxtPageCategory.JWXT_APP
                 }
             }
 
@@ -360,25 +380,83 @@ object JwxtSyncStateMachine {
     }
 
     /**
+     * Normalizes semester labels such as "2026-2027学年第1学期", "2026-2027学年第一学期",
+     * and "2026-2027-1" into a canonical key ("2026-2027-1") for reliable semester-change detection.
+     */
+    fun normalizeSemesterKey(raw: String?): String? {
+        if (raw.isNullOrBlank()) return null
+        val compact = raw.trim().replace(Regex("\\s+"), "")
+        val yearMatch = Regex("""(\d{4}-\d{4})""").find(compact)
+        if (yearMatch != null) {
+            val year = yearMatch.groupValues[1]
+            val afterYear = compact.substring(yearMatch.range.last + 1)
+            val term = when {
+                afterYear.contains("1") || afterYear.contains("一") || afterYear.contains("上") -> "1"
+                afterYear.contains("2") || afterYear.contains("二") || afterYear.contains("下") -> "2"
+                else -> null
+            }
+            if (term != null) return "$year-$term"
+        }
+        return compact.lowercase(Locale.ROOT)
+    }
+
+    /**
+     * Returns true when both current and detected semester names are known and represent different terms.
+     */
+    fun isSemesterChanged(currentSemesterName: String?, detectedSemesterName: String?): Boolean {
+        val currentKey = normalizeSemesterKey(currentSemesterName) ?: return false
+        val detectedKey = normalizeSemesterKey(detectedSemesterName) ?: return false
+        return currentKey != detectedKey
+    }
+
+    /**
+     * Returns true when a `tls.ccsut.cn` URL looks like a dedicated print preview subpage
+     * opened after clicking 「打印」.
+     */
+    fun isPrintSubpageUrl(url: String?): Boolean {
+        if (url.isNullOrBlank()) return false
+        val lower = url.trim().lowercase(Locale.ROOT)
+        return JwxtOnlineImportConfig.extractDisplayHost(lower) == "tls.ccsut.cn" &&
+            (lower.contains("print") || lower.contains("dykb") || lower.contains("kcdy") || lower.contains("preview"))
+    }
+
+    /**
      * Evaluates whether a sync result requires explicit user confirmation before writing:
+     * - Data completeness guard: empty candidates or drastic >50% drop -> require confirmation
      * - First sync (no previously imported sessions in active semester) -> require confirmation
+     * - Semester changed (detected semester differs from active semester) -> require confirmation
      * - Any existing user overrides on imported sessions -> require confirmation
      * - Any incoming course overlaps in week+day+section with a MANUAL course -> require confirmation
      * - Any parse warnings -> require confirmation
-     * Otherwise (subsequent conflict-free sync with no local overrides), safe to auto-apply
-     * non-destructively while reporting a clear summary.
+     * Otherwise (ordinary complete & conflict-free sync), safe to auto-apply non-destructively
+     * while reporting a clear summary.
      */
     fun evaluateSyncConfirmation(
         preview: ImportPreviewResult,
         existingCourses: List<CourseEntity>,
         existingSessions: List<CourseSessionEntity>,
-        existingOverrides: List<CourseOverrideEntity>
+        existingOverrides: List<CourseOverrideEntity>,
+        currentSemesterName: String? = null
     ): SyncConfirmationDecision {
         val reasons = ArrayList<String>()
         val courseMap = existingCourses.associateBy { it.id }
 
         val importedSessions = existingSessions.filter { it.source == SessionSource.IMPORTED }
         val manualSessions = existingSessions.filter { it.source == SessionSource.MANUAL }
+
+        val existingImportedKeys = importedSessions.mapNotNull { s ->
+            val c = courseMap[s.courseId] ?: return@mapNotNull null
+            ImportCourseCandidate(
+                name = c.name,
+                teacher = c.teacher,
+                location = s.location,
+                dayOfWeek = s.dayOfWeek,
+                startSection = s.startSection,
+                endSection = s.endSection,
+                weekMask = s.weekMask,
+                weekExpressionRaw = ""
+            ).semanticKey()
+        }.toSet()
 
         val existingKeys = existingSessions.mapNotNull { s ->
             val c = courseMap[s.courseId] ?: return@mapNotNull null
@@ -394,11 +472,24 @@ object JwxtSyncStateMachine {
             ).semanticKey()
         }.toSet()
 
+        val incomingKeys = preview.candidates.map { it.semanticKey() }.toSet()
         val newCandidates = preview.candidates.filter { it.semanticKey() !in existingKeys }
         val unchangedCount = preview.candidates.size - newCandidates.size
+        val removedCount = existingImportedKeys.count { it !in incomingKeys }
+
+        if (preview.candidates.isEmpty()) {
+            reasons.add("未解析到有效课程数据，已中止自动更新，请核对导出内容")
+        }
 
         if (importedSessions.isEmpty()) {
             reasons.add("首次同步课表，请确认课程内容、开学日期与导入策略")
+        } else if (importedSessions.size >= 4 && preview.candidates.isNotEmpty() && preview.candidates.size * 2 < importedSessions.size) {
+            reasons.add("同步课程数量（${preview.candidates.size} 条）明显少于现有课表（${importedSessions.size} 条），请人工核对完整性")
+        }
+
+        val semesterChanged = isSemesterChanged(currentSemesterName, preview.detectedSemesterName)
+        if (semesterChanged) {
+            reasons.add("检测到学期变更（当前「${currentSemesterName?.trim()}」→ 同步「${preview.detectedSemesterName?.trim()}」），请确认开学日期与导入策略")
         }
 
         if (existingOverrides.isNotEmpty()) {
@@ -429,8 +520,10 @@ object JwxtSyncStateMachine {
             reasons = reasons,
             addedCount = newCandidates.size,
             unchangedCount = unchangedCount,
+            removedCount = removedCount,
             manualConflictCount = manualConflictCount,
-            userOverrideCount = existingOverrides.size
+            userOverrideCount = existingOverrides.size,
+            semesterChanged = semesterChanged
         )
     }
 

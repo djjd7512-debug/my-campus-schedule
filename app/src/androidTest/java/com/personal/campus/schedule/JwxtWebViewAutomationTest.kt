@@ -1,0 +1,543 @@
+package com.personal.campus.schedule
+
+import android.annotation.SuppressLint
+import android.os.Handler
+import android.os.Looper
+import android.util.Base64
+import android.view.View
+import android.webkit.JavascriptInterface
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.personal.campus.schedule.data.importer.JwxtAutoSyncScripts
+import com.personal.campus.schedule.data.importer.JwxtExcelDownloader
+import com.personal.campus.schedule.data.importer.JwxtOnlineImportConfig
+import com.personal.campus.schedule.domain.model.ImportPreviewResult
+import com.personal.campus.schedule.util.WeekMaskUtils
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+
+/**
+ * Real Android Chromium WebView instrumentation tests executed on the Emulator.
+ *
+ * Uses in-memory `shouldInterceptRequest` mock HTML on `https://tls.ccsut.cn/...` (zero real
+ * network traffic, zero school credentials, never packaged into the Release APK) to prove that
+ * [JwxtAutoSyncScripts] executes end-to-end across:
+ * 1) Asynchronous JWXT Admin Home sidebar -> 「我的课表」 -> same-origin schedule `<iframe>`
+ * 2) `MutationObserver` waiting for loader removal + semester selector + course grid + 「打印」
+ * 3) 「打印」 -> dynamic dropdown/modal/radio/subpage -> Excel `blob:` download capture -> [ScheduleImporter]
+ */
+@RunWith(AndroidJUnit4::class)
+class JwxtWebViewAutomationTest {
+
+    @Test
+    fun fullAutoFlowNavigatesIframeWaitsReadinessClicksPrintAndExportsExcel() {
+        val xlsxBase64 = Base64.encodeToString(buildSyntheticXlsx(), Base64.NO_WRAP)
+
+        val homeHtml = """
+            <!DOCTYPE html>
+            <html><head><meta charset="utf-8"><title>教务首页</title></head>
+            <body>
+              <div id="sidebar"></div>
+              <div id="workspace" style="width:100%;height:600px;"></div>
+              <script>
+                // Simulate async menu load after onPageFinished
+                setTimeout(function() {
+                  var ul = document.createElement('ul');
+                  ul.innerHTML = '<li><a href="javascript:void(0)" id="menuHome">首页</a></li>' +
+                    '<li><a href="javascript:void(0)" id="menuMyKb">我的课表</a></li>';
+                  document.getElementById('sidebar').appendChild(ul);
+                  document.getElementById('menuMyKb').addEventListener('click', function() {
+                    var ifr = document.createElement('iframe');
+                    ifr.id = 'kbFrame';
+                    ifr.style.width = '100%';
+                    ifr.style.height = '500px';
+                    ifr.src = 'https://tls.ccsut.cn/admin/pkgl/xskb/queryKbForXsd';
+                    document.getElementById('workspace').appendChild(ifr);
+                  });
+                }, 200);
+              </script>
+            </body></html>
+        """.trimIndent()
+
+        val scheduleIframeHtml = """
+            <!DOCTYPE html>
+            <html><head><meta charset="utf-8"><title>个人课表</title></head>
+            <body>
+              <div id="loader" class="layui-layer-loading" style="width:100px;height:40px;">加载中...</div>
+              <div id="toolbar"></div>
+              <div id="gridWrap"></div>
+              <script>
+                function b64ToBlob(b64) {
+                  var bin = atob(b64);
+                  var bytes = new Uint8Array(bin.length);
+                  for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+                  return new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+                }
+                // Simulate async AJAX course + semester + print toolbar load
+                setTimeout(function() {
+                  document.getElementById('loader').style.display = 'none';
+                  document.getElementById('toolbar').innerHTML =
+                    '<select id="xnxq"><option value="2026-2027-1">2026-2027学年第1学期</option></select>' +
+                    '<button id="btnPrint" type="button">打印</button>';
+                  document.getElementById('gridWrap').innerHTML =
+                    '<table><tr><th>节次</th><th>星期一</th><th>星期二</th></tr>' +
+                    '<tr><td>3-4</td><td>高等数学 张老师【1-16周】 7-北303</td><td></td></tr></table>';
+                  document.getElementById('btnPrint').addEventListener('click', function() {
+                    setTimeout(function() {
+                      var menu = document.createElement('div');
+                      menu.className = 'dropdown-menu';
+                      menu.innerHTML =
+                        '<a href="javascript:void(0)" id="optPdf">导出PDF</a>' +
+                        '<a href="javascript:void(0)" id="optExcel">导出Excel</a>';
+                      document.body.appendChild(menu);
+                      document.getElementById('optPdf').addEventListener('click', function() {
+                        window.__clickedWrongPdf = true;
+                      });
+                      document.getElementById('optExcel').addEventListener('click', function() {
+                        var url = URL.createObjectURL(b64ToBlob('$xlsxBase64'));
+                        var a = document.createElement('a');
+                        a.href = url;
+                        a.download = 'timetable-2026-2027-1.xlsx';
+                        document.body.appendChild(a);
+                        a.click();
+                      });
+                    }, 120);
+                  });
+                }, 300);
+              </script>
+            </body></html>
+        """.trimIndent()
+
+        val result = runWebViewScenario(
+            startUrl = "https://tls.ccsut.cn/admin?sfjrxk=1",
+            pages = mapOf(
+                "/admin" to homeHtml,
+                "/admin/pkgl/xskb/queryKbForXsd" to scheduleIframeHtml
+            ),
+            startAtLocate = true
+        )
+
+        assertTrue("Expected locate outcome clicked_menu_iframe, got: ${result.events}", result.events.any { it.startsWith("LOCATE:clicked_menu_iframe") })
+        assertTrue("Expected readiness true, got: ${result.events}", result.events.any { it.startsWith("READY:true") })
+        assertTrue("Expected clicked_print step, got: ${result.events}", result.events.any { it.startsWith("EXPORT:clicked_print|") })
+        assertTrue("Expected clicked_print_excel step, got: ${result.events}", result.events.any { it.startsWith("EXPORT:clicked_print_excel|") })
+        val preview = result.preview
+        assertNotNull("Expected parsed Excel preview, error=${result.error}, events=${result.events}", preview)
+        assertEquals("2026-2027学年第1学期", preview!!.detectedSemesterName)
+        assertEquals(1, preview.candidates.size)
+        assertEquals("高等数学", preview.candidates[0].name)
+        assertEquals("张老师", preview.candidates[0].teacher)
+        assertEquals("7-北303", preview.candidates[0].location)
+        assertEquals(3, preview.candidates[0].startSection)
+        assertEquals(4, preview.candidates[0].endSection)
+        assertEquals("1-16周", WeekMaskUtils.format(preview.candidates[0].weekMask))
+    }
+
+    @Test
+    fun printModalWithFormatRadioAndConfirmAutomaticallySelectsExcel() {
+        val xlsxBase64 = Base64.encodeToString(buildSyntheticXlsx(), Base64.NO_WRAP)
+
+        val scheduleHtml = """
+            <!DOCTYPE html>
+            <html><head><meta charset="utf-8"><title>个人课表</title></head>
+            <body>
+              <select id="xnxq"><option value="2026-2027-1">2026-2027学年第1学期</option></select>
+              <button id="btnPrint" type="button">打印课表</button>
+              <table><tr><th>节次</th><th>星期一</th><th>星期二</th></tr>
+              <tr><td>3-4</td><td>高等数学 张老师【1-16周】 7-北303</td><td></td></tr></table>
+              <script>
+                function b64ToBlob(b64) {
+                  var bin = atob(b64);
+                  var bytes = new Uint8Array(bin.length);
+                  for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+                  return new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+                }
+                document.getElementById('btnPrint').addEventListener('click', function() {
+                  setTimeout(function() {
+                    var dlg = document.createElement('div');
+                    dlg.className = 'layui-layer';
+                    dlg.innerHTML =
+                      '<label><input type="radio" name="fmt" value="pdf" checked>PDF</label>' +
+                      '<label><input type="radio" name="fmt" value="excel">Excel表格</label>' +
+                      '<button type="button" id="btnConfirm">确定</button>';
+                    document.body.appendChild(dlg);
+                    document.getElementById('btnConfirm').addEventListener('click', function() {
+                      var checked = dlg.querySelector('input[name="fmt"]:checked');
+                      if (checked && checked.value === 'excel') {
+                        var url = URL.createObjectURL(b64ToBlob('$xlsxBase64'));
+                        var a = document.createElement('a');
+                        a.href = url;
+                        a.download = 'modal_export.xlsx';
+                        document.body.appendChild(a);
+                        a.click();
+                      }
+                    });
+                  }, 120);
+                });
+              </script>
+            </body></html>
+        """.trimIndent()
+
+        val result = runWebViewScenario(
+            startUrl = "https://tls.ccsut.cn/admin/pkgl/xskb/queryKbForXsd",
+            pages = mapOf("/admin/pkgl/xskb/queryKbForXsd" to scheduleHtml),
+            startAtLocate = false
+        )
+
+        assertTrue("Expected clicked_print, got: ${result.events}", result.events.any { it.startsWith("EXPORT:clicked_print|") })
+        assertTrue("Expected clicked_print_excel, got: ${result.events}", result.events.any { it.startsWith("EXPORT:clicked_print_excel|") })
+        assertNotNull("Expected Excel export after selecting Excel radio & confirm: ${result.error}", result.preview)
+        assertEquals("高等数学", result.preview!!.candidates[0].name)
+    }
+
+    @Test
+    fun printButtonNavigatingToDedicatedPrintSubpageTriggersStage2ExcelExport() {
+        val xlsxBase64 = Base64.encodeToString(buildSyntheticXlsx(), Base64.NO_WRAP)
+
+        val scheduleHtml = """
+            <!DOCTYPE html>
+            <html><head><meta charset="utf-8"><title>个人课表</title></head>
+            <body>
+              <select id="xnxq"><option value="2026-2027-1">2026-2027学年第1学期</option></select>
+              <a id="btnPrint" href="https://tls.ccsut.cn/admin/pkgl/xskb/printKb">打印</a>
+              <table><tr><th>节次</th><th>星期一</th><th>星期二</th></tr>
+              <tr><td>3-4</td><td>高等数学 张老师【1-16周】 7-北303</td><td></td></tr></table>
+            </body></html>
+        """.trimIndent()
+
+        val printSubpageHtml = """
+            <!DOCTYPE html>
+            <html><head><meta charset="utf-8"><title>课表打印预览</title></head>
+            <body>
+              <div id="printToolbar"></div>
+              <script>
+                function b64ToBlob(b64) {
+                  var bin = atob(b64);
+                  var bytes = new Uint8Array(bin.length);
+                  for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+                  return new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+                }
+                setTimeout(function() {
+                  document.getElementById('printToolbar').innerHTML =
+                    '<button type="button" id="btnRealPrint">打印</button>' +
+                    '<button type="button" id="btnSubExport">导出Excel</button>';
+                  document.getElementById('btnSubExport').addEventListener('click', function() {
+                    var url = URL.createObjectURL(b64ToBlob('$xlsxBase64'));
+                    var a = document.createElement('a');
+                    a.href = url;
+                    a.download = 'subpage_export.xlsx';
+                    document.body.appendChild(a);
+                    a.click();
+                  });
+                }, 200);
+              </script>
+            </body></html>
+        """.trimIndent()
+
+        val result = runWebViewScenario(
+            startUrl = "https://tls.ccsut.cn/admin/pkgl/xskb/queryKbForXsd",
+            pages = mapOf(
+                "/admin/pkgl/xskb/queryKbForXsd" to scheduleHtml,
+                "/admin/pkgl/xskb/printKb" to printSubpageHtml
+            ),
+            startAtLocate = false
+        )
+
+        assertTrue("Expected clicked_subpage_excel, got: ${result.events}", result.events.any { it.startsWith("EXPORT:clicked_subpage_excel|") })
+        assertNotNull("Expected parsed preview from print subpage: ${result.error}", result.preview)
+        assertEquals("高等数学", result.preview!!.candidates[0].name)
+    }
+
+    @Test
+    fun printModalContainingNestedIframeAutomaticallyClicksExcelExport() {
+        val xlsxBase64 = Base64.encodeToString(buildSyntheticXlsx(), Base64.NO_WRAP)
+
+        val scheduleHtml = """
+            <!DOCTYPE html>
+            <html><head><meta charset="utf-8"><title>个人课表</title></head>
+            <body>
+              <select id="xnxq"><option value="2026-2027-1">2026-2027学年第1学期</option></select>
+              <button id="btnPrint" type="button">打印</button>
+              <table><tr><th>节次</th><th>星期一</th><th>星期二</th></tr>
+              <tr><td>3-4</td><td>高等数学 张老师【1-16周】 7-北303</td><td></td></tr></table>
+              <script>
+                document.getElementById('btnPrint').addEventListener('click', function() {
+                  var layer = document.createElement('div');
+                  layer.className = 'layui-layer';
+                  var ifr = document.createElement('iframe');
+                  ifr.style.width = '600px';
+                  ifr.style.height = '400px';
+                  ifr.src = 'https://tls.ccsut.cn/admin/pkgl/xskb/printDialogFrame';
+                  layer.appendChild(ifr);
+                  document.body.appendChild(layer);
+                });
+              </script>
+            </body></html>
+        """.trimIndent()
+
+        val dialogIframeHtml = """
+            <!DOCTYPE html>
+            <html><head><meta charset="utf-8"><title>打印对话框</title></head>
+            <body>
+              <div id="dlgActions"></div>
+              <script>
+                function b64ToBlob(b64) {
+                  var bin = atob(b64);
+                  var bytes = new Uint8Array(bin.length);
+                  for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+                  return new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+                }
+                setTimeout(function() {
+                  document.getElementById('dlgActions').innerHTML =
+                    '<button type="button" id="btnDlgExcel">导出为Excel</button>';
+                  document.getElementById('btnDlgExcel').addEventListener('click', function() {
+                    var url = URL.createObjectURL(b64ToBlob('$xlsxBase64'));
+                    var a = document.createElement('a');
+                    a.href = url;
+                    a.download = 'dialog_iframe_export.xlsx';
+                    document.body.appendChild(a);
+                    a.click();
+                  });
+                }, 180);
+              </script>
+            </body></html>
+        """.trimIndent()
+
+        val result = runWebViewScenario(
+            startUrl = "https://tls.ccsut.cn/admin/pkgl/xskb/queryKbForXsd",
+            pages = mapOf(
+                "/admin/pkgl/xskb/queryKbForXsd" to scheduleHtml,
+                "/admin/pkgl/xskb/printDialogFrame" to dialogIframeHtml
+            ),
+            startAtLocate = false
+        )
+
+        assertTrue("Expected clicked_print, got: ${result.events}", result.events.any { it.startsWith("EXPORT:clicked_print|") })
+        assertTrue("Expected clicked_print_excel inside modal iframe, got: ${result.events}", result.events.any { it.startsWith("EXPORT:clicked_print_excel|") })
+        assertNotNull("Expected parsed preview from modal iframe: ${result.error}", result.preview)
+        assertEquals("高等数学", result.preview!!.candidates[0].name)
+    }
+
+    private data class ScenarioResult(
+        val events: List<String>,
+        val preview: ImportPreviewResult?,
+        val error: String?
+    )
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun runWebViewScenario(
+        startUrl: String,
+        pages: Map<String, String>,
+        startAtLocate: Boolean
+    ): ScenarioResult {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val mainHandler = Handler(Looper.getMainLooper())
+        val events = CopyOnWriteArrayList<String>()
+        val previewRef = AtomicReference<ImportPreviewResult?>(null)
+        val errorRef = AtomicReference<String?>(null)
+        val doneLatch = CountDownLatch(1)
+        val webViewHolder = AtomicReference<WebView?>(null)
+
+        mainHandler.post {
+            val wv = WebView(context).apply {
+                settings.javaScriptEnabled = true
+                settings.domStorageEnabled = true
+                // Give non-zero layout dimensions so getBoundingClientRect() / isElementVisible() works accurately
+                measure(
+                    View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(1920, View.MeasureSpec.EXACTLY)
+                )
+                layout(0, 0, 1080, 1920)
+            }
+            webViewHolder.set(wv)
+
+            var runId = 0
+            var stage = if (startAtLocate) "LOCATE" else "WAIT_READY"
+
+            val bridge = object {
+                @JavascriptInterface
+                fun reportScheduleLocated(id: Int, outcome: String, diag: String) {
+                    mainHandler.post {
+                        events.add("LOCATE:$outcome|$diag")
+                        if (id == runId && (outcome == "already_in_frame" || outcome == "clicked_menu_iframe")) {
+                            stage = "WAIT_READY"
+                            runId++
+                            wv.evaluateJavascript(JwxtAutoSyncScripts.buildWaitScheduleReadyScript(runId), null)
+                        }
+                    }
+                }
+
+                @JavascriptInterface
+                fun reportScheduleReady(id: Int, ready: Boolean, diag: String) {
+                    mainHandler.post {
+                        events.add("READY:$ready|$diag")
+                        if (id == runId && ready) {
+                            stage = "EXPORT"
+                            runId++
+                            wv.evaluateJavascript(JwxtAutoSyncScripts.buildPrintAndExportScript(runId, printSubpageOnly = false), null)
+                        } else if (id == runId) {
+                            errorRef.set("Schedule readiness failed: $diag")
+                            doneLatch.countDown()
+                        }
+                    }
+                }
+
+                @JavascriptInterface
+                fun reportExportStep(id: Int, step: String, diag: String) {
+                    mainHandler.post {
+                        events.add("EXPORT:$step|$diag")
+                        if (id == runId && (step == "no_print_or_export" || step == "print_submenu_not_found" || step == "subpage_excel_not_found")) {
+                            errorRef.set("Export step failed: $step ($diag)")
+                            doneLatch.countDown()
+                        }
+                    }
+                }
+
+                @JavascriptInterface
+                fun reportBinaryExport(dataUrl: String, fileName: String, originTag: String) {
+                    events.add("BINARY:$originTag|$fileName")
+                    try {
+                        val parsed = JwxtExcelDownloader.parseFromBlobDataUrl(
+                            dataUrl = dataUrl,
+                            suggestedFileName = fileName,
+                            cacheDir = context.cacheDir
+                        )
+                        previewRef.set(parsed)
+                    } catch (t: Throwable) {
+                        errorRef.set("Parse failed: ${t.message}")
+                    } finally {
+                        doneLatch.countDown()
+                    }
+                }
+
+                @JavascriptInterface
+                fun reportBinaryExportError(reason: String, fallbackHint: String) {
+                    errorRef.set("Binary export error: $reason ($fallbackHint)")
+                    doneLatch.countDown()
+                }
+            }
+            wv.addJavascriptInterface(bridge, "JwxtSyncBridge")
+
+            wv.setDownloadListener { url, _, contentDisposition, mimetype, _ ->
+                val safeName = JwxtOnlineImportConfig.extractFileNameFromDisposition(
+                    contentDisposition = contentDisposition,
+                    fallbackUrl = url,
+                    mimeType = mimetype
+                )
+                events.add("DOWNLOAD:$safeName")
+                val escapedUrl = url.replace("\\", "\\\\").replace("'", "\\'")
+                val escapedName = safeName.replace("'", "")
+                val js = """
+                    (function() {
+                        fetch('$escapedUrl', { credentials: 'include' })
+                          .then(function(r) { return r.blob(); })
+                          .then(function(b) {
+                              var reader = new FileReader();
+                              reader.onloadend = function() {
+                                  JwxtSyncBridge.reportBinaryExport(String(reader.result), '$escapedName', 'test-blob');
+                              };
+                              reader.readAsDataURL(b);
+                          })
+                          .catch(function(e) {
+                              JwxtSyncBridge.reportBinaryExportError(String(e), 'fetch');
+                          });
+                    })();
+                """.trimIndent()
+                wv.evaluateJavascript(js, null)
+            }
+
+            wv.webViewClient = object : WebViewClient() {
+                override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
+                    val path = request?.url?.path ?: return null
+                    val html = pages[path] ?: return null
+                    return WebResourceResponse(
+                        "text/html",
+                        "UTF-8",
+                        ByteArrayInputStream(html.toByteArray(Charsets.UTF_8))
+                    )
+                }
+
+                override fun onPageFinished(view: WebView?, url: String?) {
+                    super.onPageFinished(view, url)
+                    if (view == null || url == null) return
+                    events.add("FINISHED:$url")
+                    if (stage == "EXPORT" && url.contains("printKb")) {
+                        runId++
+                        view.evaluateJavascript(JwxtAutoSyncScripts.buildPrintAndExportScript(runId, printSubpageOnly = true), null)
+                    } else if (stage == "LOCATE" && url.contains("/admin")) {
+                        runId++
+                        view.evaluateJavascript(JwxtAutoSyncScripts.buildLocateMyScheduleScript(runId), null)
+                    } else if (stage == "WAIT_READY" && url.contains("queryKbForXsd")) {
+                        runId++
+                        view.evaluateJavascript(JwxtAutoSyncScripts.buildWaitScheduleReadyScript(runId), null)
+                    }
+                }
+            }
+
+            wv.loadUrl(startUrl)
+        }
+
+        val completed = doneLatch.await(20, TimeUnit.SECONDS)
+        val cleanupLatch = CountDownLatch(1)
+        mainHandler.post {
+            webViewHolder.get()?.apply {
+                stopLoading()
+                destroy()
+            }
+            cleanupLatch.countDown()
+        }
+        cleanupLatch.await(5, TimeUnit.SECONDS)
+
+        assertTrue("WebView scenario timed out! events=$events error=${errorRef.get()}", completed)
+        assertTrue(
+            "Temp cache directory must remain empty after parse",
+            JwxtExcelDownloader.getTempDir(context.cacheDir).listFiles().orEmpty().isEmpty()
+        )
+        return ScenarioResult(events.toList(), previewRef.get(), errorRef.get())
+    }
+
+    private fun buildSyntheticXlsx(): ByteArray {
+        val sheetXml = """<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>
+<row r="1"><c r="A1" t="inlineStr"><is><t>2026-2027学年第1学期 个人课表</t></is></c></row>
+<row r="4"><c r="A4" t="inlineStr"><is><t>节次</t></is></c><c r="B4" t="inlineStr"><is><t>星期一</t></is></c><c r="C4" t="inlineStr"><is><t>星期二</t></is></c><c r="D4" t="inlineStr"><is><t>星期三</t></is></c></row>
+<row r="7"><c r="A7" t="n"><v>3.0</v></c><c r="B7" t="inlineStr"><is><t>高等数学
+
+张老师【1-16周】
+7-北303</t></is></c></row>
+<row r="8"><c r="A8" t="n"><v>4.0</v></c><c r="B8" t="inlineStr"><is><t>高等数学
+
+张老师【1-16周】
+7-北303</t></is></c></row>
+</sheetData></worksheet>"""
+        val wbXml = """<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheets><sheet xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" name="xskb" sheetId="1" r:id="rId1"/></sheets></workbook>"""
+        val relsXml = """<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>"""
+        val baos = ByteArrayOutputStream()
+        ZipOutputStream(baos).use { zos ->
+            fun put(n: String, s: String) {
+                zos.putNextEntry(ZipEntry(n))
+                zos.write(s.toByteArray(Charsets.UTF_8))
+                zos.closeEntry()
+            }
+            put("xl/workbook.xml", wbXml)
+            put("xl/_rels/workbook.xml.rels", relsXml)
+            put("xl/worksheets/sheet1.xml", sheetXml)
+        }
+        return baos.toByteArray()
+    }
+}

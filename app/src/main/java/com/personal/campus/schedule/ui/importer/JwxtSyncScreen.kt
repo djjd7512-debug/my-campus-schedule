@@ -99,6 +99,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.personal.campus.schedule.data.importer.JwxtAutoSyncScripts
 import com.personal.campus.schedule.data.importer.JwxtExcelDownloader
 import com.personal.campus.schedule.data.importer.JwxtOnlineImportConfig
 import com.personal.campus.schedule.data.importer.JwxtPageCategory
@@ -135,13 +136,16 @@ internal fun buildStandardMobileUserAgent(defaultUa: String): String {
  * Strictly scoped bridge invoked ONLY on authenticated `tls.ccsut.cn` origin
  * for:
  * 1) Verifying session validity via same-origin `getXlzc` (never reading credentials)
- * 2) Triggering official export / receiving same-origin downloaded Excel bytes
- * 3) Optional fallback reading official `getZclistByXnxq` / `sdpkkbList` when Excel export is blocked
+ * 2) Event-driven DOM/iframe navigation (`我的课表`), readiness waiting, and Print->Excel export
+ * 3) Receiving same-origin downloaded Excel bytes
+ * 4) Optional manual-assist fallback reading official `getZclistByXnxq` / `sdpkkbList`
  */
 private class JwxtSyncBridge(
     private val mainHandler: Handler,
     private val onSessionProbeResult: (httpStatus: Int, retZero: Boolean) -> Unit,
-    private val onExportTriggerStatus: (found: Boolean, detail: String) -> Unit,
+    private val onScheduleLocated: (runId: Int, outcome: String, diag: String) -> Unit,
+    private val onScheduleReady: (runId: Int, ready: Boolean, diag: String) -> Unit,
+    private val onExportStep: (runId: Int, step: String, diag: String) -> Unit,
     private val onBinaryExportReady: (dataUrl: String, fileName: String, originTag: String) -> Unit,
     private val onBinaryExportFailed: (reason: String, fallbackHint: String) -> Unit,
     private val onApiSyncPayload: (xnxq: String, zclistJson: String, kbJson: String) -> Unit,
@@ -154,8 +158,18 @@ private class JwxtSyncBridge(
     }
 
     @JavascriptInterface
-    fun reportExportTrigger(found: Boolean, detail: String) {
-        mainHandler.post { onExportTriggerStatus(found, detail) }
+    fun reportScheduleLocated(runId: Int, outcome: String, diag: String) {
+        mainHandler.post { onScheduleLocated(runId, outcome, diag) }
+    }
+
+    @JavascriptInterface
+    fun reportScheduleReady(runId: Int, ready: Boolean, diag: String) {
+        mainHandler.post { onScheduleReady(runId, ready, diag) }
+    }
+
+    @JavascriptInterface
+    fun reportExportStep(runId: Int, step: String, diag: String) {
+        mainHandler.post { onExportStep(runId, step, diag) }
     }
 
     @JavascriptInterface
@@ -209,12 +223,41 @@ fun JwxtSyncScreen(
     var stage by remember { mutableStateOf(SyncStage.CHECKING_SESSION) }
     var statusBanner by remember { mutableStateOf<String?>(null) }
     var sslErrorMessage by remember { mutableStateOf<String?>(null) }
+    var exportSubstepText by remember { mutableStateOf<String?>(null) }
 
-    // Guard counters to avoid redirect loops during automatic handoff
+    // Guard counters & cancellation token for event-driven automatic sync
     var portalAutoHopCount by remember { mutableIntStateOf(0) }
     var sessionProbeInFlight by remember { mutableStateOf(false) }
-    var autoExportTriggered by remember { mutableStateOf(false) }
+    var sessionVerified by remember { mutableStateOf(false) }
+    var syncRunId by remember { mutableIntStateOf(0) }
+    var locateScheduleAttempts by remember { mutableIntStateOf(0) }
+    var directScheduleNavAttempted by remember { mutableStateOf(false) }
+    var printSubpageExportAttempted by remember { mutableStateOf(false) }
+    var exportDownloadPending by remember { mutableStateOf(false) }
     var autoSyncEnabled by remember { mutableStateOf(true) }
+    val popupWebViews = remember { mutableListOf<WebView>() }
+
+    fun nextRunId(): Int {
+        syncRunId += 1
+        return syncRunId
+    }
+
+    fun cancelInPageAutomation(wv: WebView?) {
+        val nextId = nextRunId()
+        exportDownloadPending = false
+        exportSubstepText = null
+        if (wv != null && JwxtOnlineImportConfig.extractDisplayHost(wv.url) == "tls.ccsut.cn") {
+            wv.evaluateJavascript(JwxtAutoSyncScripts.buildCancelScript(nextId), null)
+        }
+    }
+
+    fun enterManualAssist(reasonLog: String, banner: String) {
+        cancelInPageAutomation(webViewRef)
+        autoSyncEnabled = false
+        stage = SyncStage.MANUAL_ASSIST
+        statusBanner = banner
+        viewModel.logDiag("FALLBACK", "降级至手动辅助模式：$reasonLog")
+    }
 
     val displayHost = remember(currentUrl) {
         JwxtOnlineImportConfig.extractDisplayHost(currentUrl).ifEmpty { "tls.ccsut.cn" }
@@ -237,20 +280,38 @@ fun JwxtSyncScreen(
             onAutoSyncFinished(msg)
         }
     }
+    LaunchedEffect(state.errorMessage, state.requiresRelogin, state.isParsing) {
+        if (!state.isParsing && state.preview == null && !state.errorMessage.isNullOrBlank() && stage == SyncStage.PARSING) {
+            if (state.requiresRelogin) {
+                sessionVerified = false
+                stage = SyncStage.AWAITING_USER_AUTH
+            } else {
+                autoSyncEnabled = false
+                stage = SyncStage.MANUAL_ASSIST
+            }
+        }
+    }
 
-    // Timeout guard for automatic export stage: fall back cleanly to manual assist / API option
-    LaunchedEffect(stage, autoExportTriggered) {
-        if (stage == SyncStage.EXPORTING_EXCEL && autoExportTriggered) {
-            delay(10_000L)
-            if (stage == SyncStage.EXPORTING_EXCEL && state.preview == null && !state.isParsing) {
-                viewModel.logDiag("EXPORT", "自动触发官方 Excel 导出超时(10s)，尝试同源官方课表接口或切换手动模式")
-                val wv = webViewRef
-                if (wv != null && JwxtOnlineImportConfig.extractDisplayHost(currentUrl) == "tls.ccsut.cn") {
-                    stage = SyncStage.FALLBACK_API_SYNC
-                    runSameOriginApiFallback(wv, viewModel)
-                } else {
-                    stage = SyncStage.MANUAL_ASSIST
-                    statusBanner = "未检测到自动导出文件，请在下方页面手动点击「导出」，或点击右上角切换本地导入"
+    // Stage-aware timeout guards for automatic export & download capture (never hangs overlay forever)
+    LaunchedEffect(stage, exportDownloadPending, syncRunId) {
+        if (!autoSyncEnabled) return@LaunchedEffect
+        when {
+            stage == SyncStage.EXPORTING_EXCEL && exportDownloadPending -> {
+                delay(12_000L)
+                if (stage == SyncStage.EXPORTING_EXCEL && exportDownloadPending && state.preview == null && !state.isParsing) {
+                    enterManualAssist(
+                        reasonLog = "触发官方导出后 12s 未收到文件下载响应",
+                        banner = "未检测到自动下载文件，已保留当前课表页面，请手动点击「打印」并导出 Excel，或使用本地导入"
+                    )
+                }
+            }
+            stage == SyncStage.EXPORTING_EXCEL && !exportDownloadPending -> {
+                delay(22_000L)
+                if (stage == SyncStage.EXPORTING_EXCEL && !exportDownloadPending && state.preview == null && !state.isParsing) {
+                    enterManualAssist(
+                        reasonLog = "打印/导出流程总时长超限(22s)",
+                        banner = "未能自动完成打印导出，已切至手动辅助模式，您可在当前页面手动操作或改用本地 Excel 导入"
+                    )
                 }
             }
         }
@@ -260,6 +321,13 @@ fun JwxtSyncScreen(
         viewModel.startNewSyncDiagnostics()
         JwxtExcelDownloader.cleanupTempDir(context.cacheDir)
         onDispose {
+            popupWebViews.toList().forEach { pw ->
+                runCatching {
+                    pw.stopLoading()
+                    pw.destroy()
+                }
+            }
+            popupWebViews.clear()
             webViewRef?.apply {
                 stopLoading()
                 destroy()
@@ -283,9 +351,13 @@ fun JwxtSyncScreen(
         statusBanner = "已清除浏览器会话，请通过官方融合门户重新登录"
         viewModel.clearError()
         viewModel.logDiag("AUTH", "用户主动触发重新登录（清理 WebView Cookie）")
+        cancelInPageAutomation(webViewRef)
         portalAutoHopCount = 0
-        autoExportTriggered = false
         sessionProbeInFlight = false
+        sessionVerified = false
+        locateScheduleAttempts = 0
+        directScheduleNavAttempted = false
+        printSubpageExportAttempted = false
         autoSyncEnabled = true
         stage = SyncStage.AWAITING_USER_AUTH
         val cm = CookieManager.getInstance()
@@ -339,52 +411,63 @@ fun JwxtSyncScreen(
         wv.evaluateJavascript(js, null)
     }
 
-    fun inspectAndTriggerOfficialExport(wv: WebView) {
-        if (autoExportTriggered) return
-        autoExportTriggered = true
+    fun startLocateSchedule(wv: WebView) {
+        if (locateScheduleAttempts >= 2) {
+            if (!directScheduleNavAttempted) {
+                directScheduleNavAttempted = true
+                stage = SyncStage.LOCATING_SCHEDULE
+                viewModel.logDiag("NAV", "主页菜单定位达上限，回退直接打开官方个人课表页 queryKbForXsd")
+                wv.loadUrl(JwxtSyncStateMachine.JWXT_QUERY_KB_URL)
+            } else {
+                enterManualAssist(
+                    reasonLog = "自动定位「我的课表」重试次数达上限",
+                    banner = "未能自动进入「我的课表」，请手动点击页面菜单进入课表并导出 Excel"
+                )
+            }
+            return
+        }
+        locateScheduleAttempts += 1
+        val runId = nextRunId()
+        exportDownloadPending = false
+        exportSubstepText = null
+        stage = SyncStage.LOCATING_SCHEDULE
+        viewModel.logDiag("NAV", "在教务首页启动 DOM/iframe 观察器自动定位「我的课表」 (#$locateScheduleAttempts, run=$runId)")
+        wv.evaluateJavascript(JwxtAutoSyncScripts.buildLocateMyScheduleScript(runId), null)
+    }
+
+    fun startWaitScheduleReady(wv: WebView) {
+        val runId = nextRunId()
+        exportDownloadPending = false
+        exportSubstepText = null
+        stage = SyncStage.WAITING_SCHEDULE_READY
+        viewModel.logDiag("DOM", "启动 MutationObserver 等待课程数据、学期控件及打印/导出入口加载完成 (run=$runId)")
+        wv.evaluateJavascript(JwxtAutoSyncScripts.buildWaitScheduleReadyScript(runId), null)
+    }
+
+    fun startPrintAndExport(wv: WebView, printSubpageOnly: Boolean) {
+        val runId = nextRunId()
+        exportDownloadPending = false
+        exportSubstepText = if (printSubpageOnly) {
+            "已在打印预览页定位 Excel 导出入口…"
+        } else {
+            "正在定位「打印」及 Excel 导出入口…"
+        }
         stage = SyncStage.EXPORTING_EXCEL
-        viewModel.logDiag("EXPORT", "在个人课表页查找学校官方 Excel 导出按钮")
-        // Only inspects normal export buttons/links on tls.ccsut.cn schedule page; never touches auth forms
-        val js = """
-            (function() {
-                try {
-                    var candidates = Array.prototype.slice.call(
-                        document.querySelectorAll('a, button, input[type="button"], input[type="submit"], span')
-                    );
-                    var target = null;
-                    for (var i = 0; i < candidates.length; i++) {
-                        var el = candidates[i];
-                        var text = (el.innerText || el.value || el.title || '').trim();
-                        if (!text) continue;
-                        if (text.indexOf('导出') !== -1 && (text.indexOf('课表') !== -1 || text.indexOf('Excel') !== -1 || text.indexOf('excel') !== -1 || text === '导出')) {
-                            target = el;
-                            break;
-                        }
-                    }
-                    if (!target) {
-                        for (var j = 0; j < candidates.length; j++) {
-                            var el2 = candidates[j];
-                            var onclickAttr = String(el2.getAttribute('onclick') || '');
-                            var hrefAttr = String(el2.getAttribute('href') || '');
-                            if (/export|dckb|kbdc|excel/i.test(onclickAttr) || /export|dckb|kbdc|excel/i.test(hrefAttr)) {
-                                target = el2;
-                                break;
-                            }
-                        }
-                    }
-                    if (target) {
-                        var label = (target.innerText || target.value || target.tagName || 'export').trim().slice(0, 24);
-                        target.click();
-                        JwxtSyncBridge.reportExportTrigger(true, '已点击官方导出元素: ' + label);
-                    } else {
-                        JwxtSyncBridge.reportExportTrigger(false, '未在当前 DOM 找到显式导出按钮');
-                    }
-                } catch (e) {
-                    JwxtSyncBridge.reportExportTrigger(false, '查找导出按钮异常: ' + String(e));
-                }
-            })();
-        """.trimIndent()
-        wv.evaluateJavascript(js, null)
+        viewModel.logDiag(
+            "EXPORT",
+            if (printSubpageOnly) {
+                "在打印预览子页启动 Excel 导出定位 (run=$runId)"
+            } else {
+                "在个人课表页启动「打印」-> Excel 两阶段自动导出 (run=$runId)"
+            }
+        )
+        wv.evaluateJavascript(
+            JwxtAutoSyncScripts.buildPrintAndExportScript(
+                runId = runId,
+                printSubpageOnly = printSubpageOnly
+            ),
+            null
+        )
     }
 
     val glassColors = LocalLiquidGlassColors.current
@@ -519,13 +602,23 @@ fun JwxtSyncScreen(
                                     showOverflowMenu = false
                                     if (stage == SyncStage.MANUAL_ASSIST) {
                                         autoSyncEnabled = true
-                                        autoExportTriggered = false
-                                        webViewRef?.let { probeJwxtSession(it) }
+                                        locateScheduleAttempts = 0
+                                        directScheduleNavAttempted = false
+                                        printSubpageExportAttempted = false
+                                        exportDownloadPending = false
+                                        webViewRef?.let { wv ->
+                                            if (JwxtOnlineImportConfig.extractDisplayHost(wv.url) == "tls.ccsut.cn") {
+                                                probeJwxtSession(wv)
+                                            } else {
+                                                stage = SyncStage.CHECKING_SESSION
+                                                wv.loadUrl(JwxtOnlineImportConfig.JWXT_ADMIN_URL)
+                                            }
+                                        }
                                     } else {
-                                        autoSyncEnabled = false
-                                        stage = SyncStage.MANUAL_ASSIST
-                                        statusBanner = "已切换为手动导出模式：请导航至「我的课表」并点击导出"
-                                        viewModel.logDiag("FLOW", "用户手动切换至手动导出模式")
+                                        enterManualAssist(
+                                            reasonLog = "用户手动切换至手动导出模式",
+                                            banner = "已切换为手动导出模式：请进入「我的课表」并通过「打印」导出 Excel"
+                                        )
                                     }
                                 }
                             )
@@ -570,14 +663,15 @@ fun JwxtSyncScreen(
 
             // Stage guidance glass strip
             val stageTip = when (stage) {
-                SyncStage.CHECKING_SESSION -> "正在检测已有教务会话，若有效将直接同步…"
-                SyncStage.AWAITING_USER_AUTH -> "请完成学校统一身份认证（密码 / 验证码 / 滑块），登录后进入课表导出 Excel"
+                SyncStage.CHECKING_SESSION -> "正在检测已有教务会话，若有效将直接自动同步…"
+                SyncStage.AWAITING_USER_AUTH -> "请完成学校统一身份认证（密码 / 验证码 / 滑块），认证成功后将自动进入课表并导出"
                 SyncStage.VERIFYING_JWXT_SESSION -> "正在核验教务系统会话状态（getXlzc）…"
-                SyncStage.LOCATING_SCHEDULE -> "会话已确认，正在定位个人课表…"
-                SyncStage.EXPORTING_EXCEL -> "正在获取学校官方课表导出并解析 Excel…"
-                SyncStage.FALLBACK_API_SYNC -> "官方导出按钮未自动响应，正在尝试同源官方课表接口…"
-                SyncStage.PARSING -> "正在解析与校验课表数据…"
-                SyncStage.MANUAL_ASSIST -> "手动辅助模式：请导航至「我的课表」并点击导出，系统将自动接管解析"
+                SyncStage.LOCATING_SCHEDULE -> "会话已确认，正在自动定位并进入「我的课表」…"
+                SyncStage.WAITING_SCHEDULE_READY -> "正在等待课程数据、学期控件与打印/导出入口加载完成…"
+                SyncStage.EXPORTING_EXCEL -> exportSubstepText ?: "正在自动操作「打印」并导出官方 Excel 课表…"
+                SyncStage.FALLBACK_API_SYNC -> "正在尝试同源官方课表接口…"
+                SyncStage.PARSING -> "正在解析、校验课表并检查数据冲突…"
+                SyncStage.MANUAL_ASSIST -> "手动辅助模式：请进入「我的课表」并通过「打印」导出 Excel，系统将自动接管解析"
             }
 
             LiquidGlassSurface(
@@ -725,11 +819,12 @@ fun JwxtSyncScreen(
                 }
             }
 
-        // WebView + Native Semi-Auto Progress Overlay during non-interactive sync phases
+        // WebView + Native Auto-Sync Progress Overlay during non-interactive sync phases
         val showAutoOverlay = state.isParsing || stage in setOf(
             SyncStage.CHECKING_SESSION,
             SyncStage.VERIFYING_JWXT_SESSION,
             SyncStage.LOCATING_SCHEDULE,
+            SyncStage.WAITING_SCHEDULE_READY,
             SyncStage.EXPORTING_EXCEL,
             SyncStage.FALLBACK_API_SYNC,
             SyncStage.PARSING
@@ -743,29 +838,52 @@ fun JwxtSyncScreen(
                         context = ctx,
                         mainHandler = mainHandler,
                         viewModel = viewModel,
+                        popupWebViews = popupWebViews,
                         onUrlChanged = { url, back ->
                             currentUrl = url
                             canGoBack = back
+                            val cat = JwxtSyncStateMachine.classifyUrl(url)
+                            if (cat == JwxtPageCategory.AUTH_LOGIN || cat == JwxtPageCategory.GATEWAY) {
+                                sessionVerified = false
+                                locateScheduleAttempts = 0
+                                directScheduleNavAttempted = false
+                                printSubpageExportAttempted = false
+                                exportDownloadPending = false
+                                nextRunId()
+                                if (cat == JwxtPageCategory.AUTH_LOGIN && autoSyncEnabled) {
+                                    stage = SyncStage.AWAITING_USER_AUTH
+                                }
+                            }
                         },
                         onProgress = { p -> pageProgress = p },
                         onSslBlocked = { host ->
                             sslErrorMessage = "安全拦截：$host 的 HTTPS 证书校验未通过，已停止加载。"
+                            cancelInPageAutomation(webViewRef)
+                            autoSyncEnabled = false
                             stage = SyncStage.MANUAL_ASSIST
                         },
                         onPageFinished = { wv, url ->
                             val category = JwxtSyncStateMachine.classifyUrl(url)
-                            viewModel.logUrlDiag("PAGE", "onPageFinished", url, "stage=$stage auto=$autoSyncEnabled")
+                            viewModel.logUrlDiag(
+                                "PAGE",
+                                "onPageFinished",
+                                url,
+                                "stage=$stage auto=$autoSyncEnabled verified=$sessionVerified"
+                            )
                             if (!autoSyncEnabled) return@buildSyncWebView
 
                             when (category) {
                                 JwxtPageCategory.AUTH_LOGIN -> {
-                                    // User must authenticate normally (password/captcha/slider)
+                                    // User must authenticate normally (password/captcha/slider); NEVER inject scripts here
                                     sessionProbeInFlight = false
-                                    autoExportTriggered = false
+                                    sessionVerified = false
+                                    exportDownloadPending = false
+                                    nextRunId()
                                     stage = SyncStage.AWAITING_USER_AUTH
                                 }
                                 JwxtPageCategory.GATEWAY -> {
                                     // Sangfor aTrust gateway may show verification or auto-redirect; keep WebView visible
+                                    sessionVerified = false
                                     stage = SyncStage.AWAITING_USER_AUTH
                                 }
                                 JwxtPageCategory.PORTAL_HOME -> {
@@ -780,21 +898,69 @@ fun JwxtSyncScreen(
                                         stage = SyncStage.AWAITING_USER_AUTH
                                     }
                                 }
-                                JwxtPageCategory.JWXT_APP -> {
-                                    if (url.contains("queryKbForXsd", ignoreCase = true)) {
-                                        // Already on official student schedule page -> verify session or trigger official export
-                                        if (stage == SyncStage.LOCATING_SCHEDULE || stage == SyncStage.VERIFYING_JWXT_SESSION) {
-                                            inspectAndTriggerOfficialExport(wv)
-                                        }
-                                    } else if (stage == SyncStage.CHECKING_SESSION ||
-                                        stage == SyncStage.AWAITING_USER_AUTH ||
-                                        stage == SyncStage.VERIFYING_JWXT_SESSION
+                                JwxtPageCategory.JWXT_HOME -> {
+                                    if (!sessionVerified) {
+                                        // NEVER assume authenticated solely because login page disappeared -> verify via getXlzc
+                                        probeJwxtSession(wv)
+                                    } else if (stage !in setOf(
+                                            SyncStage.WAITING_SCHEDULE_READY,
+                                            SyncStage.EXPORTING_EXCEL,
+                                            SyncStage.PARSING
+                                        )
                                     ) {
-                                        // Do NOT assume authenticated yet — probe getXlzc!
+                                        startLocateSchedule(wv)
+                                    }
+                                }
+                                JwxtPageCategory.JWXT_SCHEDULE_PAGE -> {
+                                    if (!sessionVerified) {
+                                        probeJwxtSession(wv)
+                                    } else if (stage == SyncStage.EXPORTING_EXCEL &&
+                                        JwxtSyncStateMachine.isPrintSubpageUrl(url) &&
+                                        !printSubpageExportAttempted
+                                    ) {
+                                        printSubpageExportAttempted = true
+                                        startPrintAndExport(wv, printSubpageOnly = true)
+                                    } else if (stage in setOf(
+                                            SyncStage.CHECKING_SESSION,
+                                            SyncStage.AWAITING_USER_AUTH,
+                                            SyncStage.VERIFYING_JWXT_SESSION,
+                                            SyncStage.LOCATING_SCHEDULE
+                                        )
+                                    ) {
+                                        startWaitScheduleReady(wv)
+                                    }
+                                }
+                                JwxtPageCategory.JWXT_APP -> {
+                                    if (stage == SyncStage.EXPORTING_EXCEL &&
+                                        JwxtSyncStateMachine.isPrintSubpageUrl(url) &&
+                                        !printSubpageExportAttempted
+                                    ) {
+                                        printSubpageExportAttempted = true
+                                        startPrintAndExport(wv, printSubpageOnly = true)
+                                    } else if (!sessionVerified && !url.contains("caslogin", ignoreCase = true)) {
                                         probeJwxtSession(wv)
                                     }
                                 }
                                 JwxtPageCategory.OTHER -> Unit
+                            }
+                        },
+                        onPopupPrintPageFinished = { popupWv, url ->
+                            if (autoSyncEnabled &&
+                                stage == SyncStage.EXPORTING_EXCEL &&
+                                !printSubpageExportAttempted &&
+                                JwxtOnlineImportConfig.extractDisplayHost(url) == "tls.ccsut.cn"
+                            ) {
+                                printSubpageExportAttempted = true
+                                val runId = nextRunId()
+                                exportSubstepText = "已在打印窗口中定位 Excel 导出入口…"
+                                viewModel.logUrlDiag("EXPORT", "弹窗打印页加载完成，尝试自动导出 Excel", url, "run=$runId")
+                                popupWv.evaluateJavascript(
+                                    JwxtAutoSyncScripts.buildPrintAndExportScript(
+                                        runId = runId,
+                                        printSubpageOnly = true
+                                    ),
+                                    null
+                                )
                             }
                         },
                         onShortcutErrorFallback = { wv, fallbackUrl ->
@@ -807,11 +973,28 @@ fun JwxtSyncScreen(
                             viewModel.logDiag("AUTH", "getXlzc 核验结果: http=$httpCode retZero=$retZero")
                             val wv = webViewRef ?: return@buildSyncWebView
                             if (retZero) {
-                                stage = SyncStage.LOCATING_SCHEDULE
-                                autoExportTriggered = false
-                                viewModel.logDiag("NAV", "教务会话有效，自动导航至个人课表页 queryKbForXsd")
-                                wv.loadUrl(JwxtSyncStateMachine.JWXT_QUERY_KB_URL)
+                                sessionVerified = true
+                                locateScheduleAttempts = 0
+                                directScheduleNavAttempted = false
+                                printSubpageExportAttempted = false
+                                val curCat = JwxtSyncStateMachine.classifyUrl(wv.url ?: currentUrl)
+                                when (curCat) {
+                                    JwxtPageCategory.JWXT_SCHEDULE_PAGE -> {
+                                        viewModel.logDiag("NAV", "教务会话有效且已在个人课表页，直接等待课表就绪")
+                                        startWaitScheduleReady(wv)
+                                    }
+                                    JwxtPageCategory.JWXT_HOME -> {
+                                        viewModel.logDiag("NAV", "教务会话有效，开始在教务首页自动进入「我的课表」")
+                                        startLocateSchedule(wv)
+                                    }
+                                    else -> {
+                                        stage = SyncStage.LOCATING_SCHEDULE
+                                        viewModel.logDiag("NAV", "教务会话有效，导航至教务首页入口")
+                                        wv.loadUrl(JwxtOnlineImportConfig.JWXT_ADMIN_URL)
+                                    }
+                                }
                             } else {
+                                sessionVerified = false
                                 if (stage == SyncStage.CHECKING_SESSION || stage == SyncStage.VERIFYING_JWXT_SESSION) {
                                     stage = SyncStage.AWAITING_USER_AUTH
                                     viewModel.logDiag("AUTH", "教务会话未建立，跳转官方融合门户进行身份认证")
@@ -819,21 +1002,81 @@ fun JwxtSyncScreen(
                                 }
                             }
                         },
-                        onExportTriggerStatus = { found, detail ->
-                            viewModel.logDiag("EXPORT", "官方导出按钮探测: found=$found detail=$detail")
-                            if (!found) {
-                                val wv = webViewRef
-                                if (wv != null) {
-                                    stage = SyncStage.FALLBACK_API_SYNC
-                                    viewModel.logDiag("EXPORT", "未找到导出按钮，自动切换至同源官方课表接口尝试获取")
-                                    runSameOriginApiFallback(wv, viewModel)
-                                } else {
-                                    stage = SyncStage.MANUAL_ASSIST
-                                    statusBanner = "未能自动定位导出按钮，请手动点击页面中的「导出」"
+                        onScheduleLocated = { runId, outcome, diag ->
+                            if (runId != syncRunId || !autoSyncEnabled || stage != SyncStage.LOCATING_SCHEDULE) {
+                                return@buildSyncWebView
+                            }
+                            viewModel.logDiag("NAV", "自动定位「我的课表」: outcome=$outcome | $diag")
+                            val wv = webViewRef ?: return@buildSyncWebView
+                            when (outcome) {
+                                "already_in_frame", "clicked_menu_iframe" -> {
+                                    startWaitScheduleReady(wv)
+                                }
+                                else -> {
+                                    if (!directScheduleNavAttempted) {
+                                        directScheduleNavAttempted = true
+                                        viewModel.logDiag("NAV", "教务主页未直接呈现课表 iframe，回退访问官方个人课表入口 queryKbForXsd")
+                                        wv.loadUrl(JwxtSyncStateMachine.JWXT_QUERY_KB_URL)
+                                    } else {
+                                        enterManualAssist(
+                                            reasonLog = "定位「我的课表」失败 ($outcome)",
+                                            banner = "未能自动进入「我的课表」，请在页面中手动点击「我的课表」并导出 Excel"
+                                        )
+                                    }
                                 }
                             }
                         },
+                        onScheduleReady = { runId, ready, diag ->
+                            if (runId != syncRunId || !autoSyncEnabled || stage != SyncStage.WAITING_SCHEDULE_READY) {
+                                return@buildSyncWebView
+                            }
+                            viewModel.logDiag("DOM", "个人课表就绪检测: ready=$ready | $diag")
+                            val wv = webViewRef ?: return@buildSyncWebView
+                            if (ready) {
+                                startPrintAndExport(wv, printSubpageOnly = false)
+                            } else {
+                                enterManualAssist(
+                                    reasonLog = "等待课表数据/打印入口加载超时 ($diag)",
+                                    banner = "课表或导出控件加载超时，已切换手动辅助模式，您可直接点击页面「打印」导出 Excel"
+                                )
+                            }
+                        },
+                        onExportStep = { runId, step, diag ->
+                            if (runId != syncRunId || !autoSyncEnabled) {
+                                return@buildSyncWebView
+                            }
+                            viewModel.logDiag("EXPORT", "打印/导出自动化步骤: step=$step | $diag")
+                            val wv = webViewRef
+                            when (step) {
+                                "clicked_print" -> {
+                                    exportSubstepText = "已点击「打印」，正在定位 Excel 导出选项…"
+                                }
+                                "clicked_direct_excel", "clicked_print_excel", "clicked_subpage_excel" -> {
+                                    exportDownloadPending = true
+                                    exportSubstepText = "已触发官方 Excel 导出，等待课表文件下载…"
+                                }
+                                "no_print_or_export", "print_submenu_not_found", "subpage_excel_not_found" -> {
+                                    val curCat = JwxtSyncStateMachine.classifyUrl(wv?.url ?: currentUrl)
+                                    if (!directScheduleNavAttempted && wv != null && curCat == JwxtPageCategory.JWXT_HOME) {
+                                        directScheduleNavAttempted = true
+                                        stage = SyncStage.LOCATING_SCHEDULE
+                                        viewModel.logDiag("EXPORT", "当前主页视图未定位到打印导出入口，尝试直接打开 queryKbForXsd")
+                                        wv.loadUrl(JwxtSyncStateMachine.JWXT_QUERY_KB_URL)
+                                    } else {
+                                        enterManualAssist(
+                                            reasonLog = "未定位到官方打印/Excel导出入口 ($step | $diag)",
+                                            banner = "未能自动完成打印导出，已保留当前课表页面，请手动点击「打印」并导出 Excel，或改用本地导入"
+                                        )
+                                    }
+                                }
+                            }
+                        },
+                        onDownloadIntercepted = {
+                            cancelInPageAutomation(webViewRef)
+                            stage = SyncStage.PARSING
+                        },
                         onSameOriginBinaryExport = { dataUrl, fileName, originTag ->
+                            cancelInPageAutomation(webViewRef)
                             stage = SyncStage.PARSING
                             viewModel.logDiag("DOWNLOAD", "收到同源导出二进制 ($originTag), file=$fileName")
                             viewModel.handleOnlineExcelBlob(
@@ -844,16 +1087,13 @@ fun JwxtSyncScreen(
                         },
                         onSameOriginBinaryError = { reason, fallbackHint ->
                             viewModel.logDiag("DOWNLOAD", "同源二进制导出失败: $reason ($fallbackHint)")
-                            val wv = webViewRef
-                            if (autoSyncEnabled && wv != null && JwxtOnlineImportConfig.extractDisplayHost(currentUrl) == "tls.ccsut.cn") {
-                                stage = SyncStage.FALLBACK_API_SYNC
-                                runSameOriginApiFallback(wv, viewModel)
-                            } else {
-                                stage = SyncStage.MANUAL_ASSIST
-                                statusBanner = "自动下载受限（$reason），已切至手动模式，也可点击右上角在系统浏览器中导出"
-                            }
+                            enterManualAssist(
+                                reasonLog = "同源二进制导出失败 ($reason/$fallbackHint)",
+                                banner = "自动下载受限（$reason），已切至手动模式，您可手动导出或点击右上角改用系统浏览器 / 本地导入"
+                            )
                         },
                         onHttpDownloadFallback = { url, userAgent, disposition, mimeType ->
+                            cancelInPageAutomation(webViewRef)
                             stage = SyncStage.PARSING
                             viewModel.logUrlDiag("DOWNLOAD", "HttpURLConnection 备用下载", url, "mime=$mimeType")
                             viewModel.handleOnlineExcelHttp(
@@ -867,6 +1107,7 @@ fun JwxtSyncScreen(
                             )
                         },
                         onApiSyncPayload = { xnxq, zclistJson, kbJson ->
+                            cancelInPageAutomation(webViewRef)
                             stage = SyncStage.PARSING
                             viewModel.logDiag("API", "收到同源官方课表 JSON (xnxq=$xnxq, len=${kbJson.length}B)")
                             viewModel.handleOnlineApiSyncPayload(
@@ -878,9 +1119,10 @@ fun JwxtSyncScreen(
                         },
                         onApiSyncFailed = { reason ->
                             viewModel.logDiag("API", "同源官方课表接口失败: $reason")
-                            stage = SyncStage.MANUAL_ASSIST
-                            autoSyncEnabled = false
-                            statusBanner = "自动获取未完成（$reason）。您可在下方手动点击导出，或改用本地 Excel 导入"
+                            enterManualAssist(
+                                reasonLog = "同源官方课表接口失败 ($reason)",
+                                banner = "自动获取未完成（$reason）。您可在下方手动点击导出，或改用本地 Excel 导入"
+                            )
                         },
                         onRenderDiagReport = { summary ->
                             viewModel.logDiag("DOM", summary)
@@ -920,8 +1162,9 @@ fun JwxtSyncScreen(
                                 text = when (stage) {
                                     SyncStage.CHECKING_SESSION -> "正在检测登录状态…"
                                     SyncStage.VERIFYING_JWXT_SESSION -> "正在核验教务会话…"
-                                    SyncStage.LOCATING_SCHEDULE -> "正在定位个人课表…"
-                                    SyncStage.EXPORTING_EXCEL -> "正在获取官方课表导出…"
+                                    SyncStage.LOCATING_SCHEDULE -> "正在自动进入「我的课表」…"
+                                    SyncStage.WAITING_SCHEDULE_READY -> "正在等待课表与导出控件加载…"
+                                    SyncStage.EXPORTING_EXCEL -> exportSubstepText ?: "正在自动操作「打印」并导出 Excel…"
                                     SyncStage.FALLBACK_API_SYNC -> "正在读取教务课表数据…"
                                     else -> "正在解析与校验课表…"
                                 },
@@ -939,9 +1182,10 @@ fun JwxtSyncScreen(
                                     primary = false,
                                     height = 38.dp,
                                     onClick = {
-                                        autoSyncEnabled = false
-                                        stage = SyncStage.MANUAL_ASSIST
-                                        viewModel.logDiag("FLOW", "用户从加载遮罩切换为手动操作")
+                                        enterManualAssist(
+                                            reasonLog = "用户从加载遮罩切换为手动操作",
+                                            banner = "已切换至手动辅助模式：您可直接操作页面并点击导出"
+                                        )
                                     }
                                 )
                                 LiquidGlassButton(
@@ -1146,13 +1390,18 @@ private fun buildSyncWebView(
     context: Context,
     mainHandler: Handler,
     viewModel: ImportViewModel,
+    popupWebViews: MutableList<WebView>,
     onUrlChanged: (url: String, canGoBack: Boolean) -> Unit,
     onProgress: (Int) -> Unit,
     onSslBlocked: (host: String) -> Unit,
     onPageFinished: (wv: WebView, url: String) -> Unit,
+    onPopupPrintPageFinished: (popupWv: WebView, url: String) -> Unit,
     onShortcutErrorFallback: (wv: WebView, fallbackUrl: String) -> Unit,
     onSessionProbeResult: (httpStatus: Int, retZero: Boolean) -> Unit,
-    onExportTriggerStatus: (found: Boolean, detail: String) -> Unit,
+    onScheduleLocated: (runId: Int, outcome: String, diag: String) -> Unit,
+    onScheduleReady: (runId: Int, ready: Boolean, diag: String) -> Unit,
+    onExportStep: (runId: Int, step: String, diag: String) -> Unit,
+    onDownloadIntercepted: () -> Unit,
     onSameOriginBinaryExport: (dataUrl: String, fileName: String, originTag: String) -> Unit,
     onSameOriginBinaryError: (reason: String, fallbackHint: String) -> Unit,
     onHttpDownloadFallback: (url: String, userAgent: String?, disposition: String?, mimeType: String?) -> Unit,
@@ -1199,19 +1448,88 @@ private fun buildSyncWebView(
         }
     }
 
-    webView.addJavascriptInterface(
-        JwxtSyncBridge(
-            mainHandler = mainHandler,
-            onSessionProbeResult = onSessionProbeResult,
-            onExportTriggerStatus = onExportTriggerStatus,
-            onBinaryExportReady = onSameOriginBinaryExport,
-            onBinaryExportFailed = onSameOriginBinaryError,
-            onApiSyncPayload = onApiSyncPayload,
-            onApiSyncFailed = onApiSyncFailed,
-            onRenderDiagReport = onRenderDiagReport
-        ),
-        "JwxtSyncBridge"
+    val sharedBridge = JwxtSyncBridge(
+        mainHandler = mainHandler,
+        onSessionProbeResult = onSessionProbeResult,
+        onScheduleLocated = onScheduleLocated,
+        onScheduleReady = onScheduleReady,
+        onExportStep = onExportStep,
+        onBinaryExportReady = onSameOriginBinaryExport,
+        onBinaryExportFailed = onSameOriginBinaryError,
+        onApiSyncPayload = onApiSyncPayload,
+        onApiSyncFailed = onApiSyncFailed,
+        onRenderDiagReport = onRenderDiagReport
     )
+    webView.addJavascriptInterface(sharedBridge, "JwxtSyncBridge")
+
+    fun handleWebViewDownload(
+        sourceWebView: WebView,
+        url: String,
+        userAgent: String?,
+        contentDisposition: String?,
+        mimetype: String?,
+        contentLength: Long,
+        originTag: String
+    ) {
+        onDownloadIntercepted()
+        val safeName = JwxtOnlineImportConfig.extractFileNameFromDisposition(
+            contentDisposition = contentDisposition,
+            fallbackUrl = url,
+            mimeType = mimetype
+        )
+        viewModel.logUrlDiag(
+            "DOWNLOAD",
+            "DownloadListener 触发 ($originTag)",
+            url,
+            "mime=$mimetype len=$contentLength file=$safeName"
+        )
+
+        val currentHost = JwxtOnlineImportConfig.extractDisplayHost(sourceWebView.url ?: webView.url)
+        val downloadHost = JwxtOnlineImportConfig.extractDisplayHost(url)
+        val isBlob = JwxtOnlineImportConfig.isBlobUrl(url)
+        val canSameOriginFetch = isBlob ||
+            (JwxtOnlineImportConfig.isHttpsUrl(url) && currentHost.isNotEmpty() && currentHost == downloadHost)
+
+        if (canSameOriginFetch) {
+            // Preferred: fetch inside the SAME WebView session so HttpOnly cookies, blob URLs & aTrust session stay intact
+            val fetchTargetWv = if (isBlob) sourceWebView else webView
+            val escapedUrl = url.replace("\\", "\\\\").replace("'", "\\'")
+            val escapedName = safeName.replace("'", "")
+            val js = """
+                (function() {
+                    fetch('$escapedUrl', { credentials: 'include' })
+                      .then(function(resp) {
+                          if (!resp.ok) {
+                              throw new Error('HTTP ' + resp.status);
+                          }
+                          return resp.blob();
+                      })
+                      .then(function(blob) {
+                          var reader = new FileReader();
+                          reader.onloadend = function() {
+                              if (reader.result) {
+                                  JwxtSyncBridge.reportBinaryExport(String(reader.result), '$escapedName', '$originTag');
+                              } else {
+                                  JwxtSyncBridge.reportBinaryExportError('导出内容为空', 'empty');
+                              }
+                          };
+                          reader.onerror = function() {
+                              JwxtSyncBridge.reportBinaryExportError('FileReader 读取失败', 'reader');
+                          };
+                          reader.readAsDataURL(blob);
+                      })
+                      .catch(function(e) {
+                          JwxtSyncBridge.reportBinaryExportError(String(e && e.message ? e.message : e), 'fetch-failed');
+                      });
+                })();
+            """.trimIndent()
+            fetchTargetWv.evaluateJavascript(js, null)
+        } else if (JwxtOnlineImportConfig.isHttpsUrl(url)) {
+            onHttpDownloadFallback(url, userAgent, contentDisposition, mimetype)
+        } else {
+            onSameOriginBinaryError("不支持非 HTTPS 下载链接", "non-https")
+        }
+    }
 
     webView.webViewClient = object : WebViewClient() {
         override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
@@ -1315,18 +1633,73 @@ private fun buildSyncWebView(
             resultMsg: Message?
         ): Boolean {
             val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
-            val tempWebView = WebView(context)
+            val tempWebView = WebView(context).apply {
+                settings.javaScriptEnabled = true
+                settings.domStorageEnabled = true
+                settings.userAgentString = webView.settings.userAgentString
+                settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                settings.allowFileAccess = false
+                settings.allowContentAccess = false
+            }
+            cookieManager.setAcceptThirdPartyCookies(tempWebView, true)
+            tempWebView.addJavascriptInterface(sharedBridge, "JwxtSyncBridge")
+            popupWebViews.add(tempWebView)
+
+            fun releasePopupLater(delayMs: Long) {
+                mainHandler.postDelayed({
+                    if (popupWebViews.remove(tempWebView)) {
+                        runCatching {
+                            tempWebView.stopLoading()
+                            tempWebView.destroy()
+                        }
+                    }
+                }, delayMs)
+            }
+
+            tempWebView.setDownloadListener { url, userAgent, contentDisposition, mimetype, contentLength ->
+                handleWebViewDownload(
+                    sourceWebView = tempWebView,
+                    url = url,
+                    userAgent = userAgent,
+                    contentDisposition = contentDisposition,
+                    mimetype = mimetype,
+                    contentLength = contentLength,
+                    originTag = "webview-popup"
+                )
+                releasePopupLater(8_000L)
+            }
+
             tempWebView.webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(v: WebView?, req: WebResourceRequest?): Boolean {
                     val target = req?.url?.toString()
-                    if (!target.isNullOrBlank() && (target.startsWith("https://") || target.startsWith("http://"))) {
+                    val isGet = req?.method.equals("GET", ignoreCase = true)
+                    if (isGet && !target.isNullOrBlank() && (target.startsWith("https://") || target.startsWith("http://"))) {
                         viewModel.logUrlDiag("NAV", "target=_blank 重定向至同窗口", target)
                         webView.loadUrl(target)
+                        releasePopupLater(0L)
+                        return true
                     }
-                    tempWebView.destroy()
-                    return true
+                    return false
+                }
+
+                override fun onPageFinished(v: WebView?, url: String?) {
+                    super.onPageFinished(v, url)
+                    if (v != null && !url.isNullOrBlank()) {
+                        onPopupPrintPageFinished(v, url)
+                    }
+                }
+
+                override fun onReceivedSslError(v: WebView?, handler: SslErrorHandler?, error: SslError?) {
+                    // Security requirement: NEVER ignore HTTPS certificate errors even in popup windows
+                    handler?.cancel()
+                    val host = JwxtOnlineImportConfig.extractDisplayHost(error?.url).ifEmpty { "当前站点" }
+                    viewModel.logDiag("SSL", "弹窗 HTTPS 证书校验失败，已拒绝继续 host=$host")
+                    onSslBlocked(host)
+                    releasePopupLater(0L)
                 }
             }
+            // Safety cap so unused popup WebViews never leak
+            releasePopupLater(30_000L)
             transport.webView = tempWebView
             resultMsg.sendToTarget()
             return true
@@ -1334,61 +1707,15 @@ private fun buildSyncWebView(
     }
 
     webView.setDownloadListener { url, userAgent, contentDisposition, mimetype, contentLength ->
-        val safeName = JwxtOnlineImportConfig.extractFileNameFromDisposition(
+        handleWebViewDownload(
+            sourceWebView = webView,
+            url = url,
+            userAgent = userAgent,
             contentDisposition = contentDisposition,
-            fallbackUrl = url,
-            mimeType = mimetype
+            mimetype = mimetype,
+            contentLength = contentLength,
+            originTag = "webview-same-origin"
         )
-        viewModel.logUrlDiag(
-            "DOWNLOAD",
-            "DownloadListener 触发",
-            url,
-            "mime=$mimetype len=$contentLength file=$safeName"
-        )
-
-        val currentHost = JwxtOnlineImportConfig.extractDisplayHost(webView.url)
-        val downloadHost = JwxtOnlineImportConfig.extractDisplayHost(url)
-        val canSameOriginFetch = JwxtOnlineImportConfig.isBlobUrl(url) ||
-            (JwxtOnlineImportConfig.isHttpsUrl(url) && currentHost.isNotEmpty() && currentHost == downloadHost)
-
-        if (canSameOriginFetch) {
-            // Preferred: fetch inside the SAME WebView session so HttpOnly cookies & aTrust session stay intact
-            val escapedUrl = url.replace("\\", "\\\\").replace("'", "\\'")
-            val escapedName = safeName.replace("'", "")
-            val js = """
-                (function() {
-                    fetch('$escapedUrl', { credentials: 'include' })
-                      .then(function(resp) {
-                          if (!resp.ok) {
-                              throw new Error('HTTP ' + resp.status);
-                          }
-                          return resp.blob();
-                      })
-                      .then(function(blob) {
-                          var reader = new FileReader();
-                          reader.onloadend = function() {
-                              if (reader.result) {
-                                  JwxtSyncBridge.reportBinaryExport(String(reader.result), '$escapedName', 'webview-same-origin');
-                              } else {
-                                  JwxtSyncBridge.reportBinaryExportError('导出内容为空', 'empty');
-                              }
-                          };
-                          reader.onerror = function() {
-                              JwxtSyncBridge.reportBinaryExportError('FileReader 读取失败', 'reader');
-                          };
-                          reader.readAsDataURL(blob);
-                      })
-                      .catch(function(e) {
-                          JwxtSyncBridge.reportBinaryExportError(String(e && e.message ? e.message : e), 'fetch-failed');
-                      });
-                })();
-            """.trimIndent()
-            webView.evaluateJavascript(js, null)
-        } else if (JwxtOnlineImportConfig.isHttpsUrl(url)) {
-            onHttpDownloadFallback(url, userAgent, contentDisposition, mimetype)
-        } else {
-            onSameOriginBinaryError("不支持非 HTTPS 下载链接", "non-https")
-        }
     }
 
     return webView

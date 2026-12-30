@@ -174,3 +174,37 @@ gradle testDebugUnitTest --rerun-tasks --console=plain \
 | 中性烟灰（深色）与乳白（浅色）玻璃材质 | 深色纯黑 `#000000` + 中性烟灰玻璃；浅色珍珠白 `#F5F5F7` + 乳白玻璃，无固定蓝绿填充与纯色块 | **PASS** | 顶部高光、底部反光与自然阴影层次清晰，硬件实时模糊下背景卡片色彩可柔和透出 |
 | 低性能「轻盈省电」降级模式 | 设置页切换「轻盈省电」关闭硬件模糊并实测横向拖动 | **PASS** | 弹性位移、拉伸与透镜交互 100% 流畅保留；经实测发现无模糊状态下底层文字略微透字后，已将降级底色不透明度微调至高可读磨砂层 |
 | 全量回归测试与构建检查 | `testDebugUnitTest` + `assembleRelease` + `lintVitalRelease` | **PASS** | **25/25 单元测试通过**，0 编译警告，0 Lint 错误，支持保留包名与签名直接覆盖安装 |
+
+---
+
+## 9. V1.1.2 教务系统全自动课表同步优化验收记录
+
+> **重要声明**：本次更新仅优化教务在线同步自动化链路，完整保留既有的液态玻璃 UI、已验证的身份认证流程、Room 数据库 v1 结构、应用包名（`com.personal.campus.schedule`）与签名身份（升级至 `versionCode=3 / versionName=1.1.2`）。涉及真实学校账号密码、滑块验证与线上教务页面的端到端完整链路**尚未在真机实测**，明确留待用户在真实安卓手机上验证，不虚报通过。
+
+### 9.1 已执行的构建、静态检查与单元测试（全部 PASS）
+
+| 检查项 | 执行方式 | 结果 | 实测结论 |
+| --- | --- | --- | --- |
+| JVM 全量单元测试 | `gradlew testDebugUnitTest`（含外部原始/修改版双份真实 `.xlsx` 样本） | **PASS** | **27/27 全部通过**（原 V1.0 16 项 + V1.1 同步模块 11 项）：覆盖教务首页/课表页/打印子页 URL 分类、学期格式归一与学期变更检测、首次导入/学期变更/覆盖记录/手动课冲突/空表及课程锐减完整性确认策略、脱敏日志、自动化 JS 零坐标/零凭据/同源 iframe/`MutationObserver` 契约校验 |
+| Android LintVital 与 Release R8 构建 | `gradlew lintVitalRelease assembleRelease assembleDebug` | **PASS** | 0 编译告警，0 Lint 错误；Release APK **1,832,421 B（1.75 MB）**，Debug APK **18,348,943 B（17.50 MB）** |
+| Release APK 隐私与合规审计 | ZIP 全条目扫描 | **PASS** | 共 131 个条目，**0 个**个人课表、Excel、`dataset.json` 或 `androidTest` 模拟 HTML 被打包；保留严格 SSL 校验（主窗口及弹窗均拒绝证书错误） |
+
+### 9.2 模拟器真实 Android Chromium WebView 自动化测试与回归验证（4/4 + 覆盖安装全部 PASS）
+
+在官方 Android 15 模拟器（`campus_api35_lite`，真实 Android Chromium WebView 内核）通过 `connectedDebugAndroidTest`（纯 `androidTest` 内存拦截 `https://tls.ccsut.cn/...` 模拟 DOM，不联网、不触碰真实学校账号、不进入 Release APK）完成以下端到端执行验证：
+
+| 场景 | 实测结果 | 验证内容 |
+| --- | --- | --- |
+| 1. 异步菜单 → 同源 `iframe` → 课表就绪 → 「打印」下拉 → Excel 导出解析 | **PASS** | 真实 WebView 通过 `MutationObserver` 等待教务首页异步侧栏加载 → 自动点击「我的课表」→ 监听动态插入的同源 `iframe` 加载完成 → 等待加载遮罩消失且学期 `<select>`/课表网格/「打印」按钮就绪 → 点击「打印」后跳过 `导出PDF`、精准点击 `导出Excel` → `DownloadListener` 同源接管 `blob:` 并经 V1.0 `ScheduleImporter` 解析出全部课程且清空临时缓存 |
+| 2. 「打印」弹窗含格式单选（PDF / Excel）+ 确定按钮 | **PASS** | 自动识别并勾选 `Excel` 格式单选框，随后点击「确定」触发导出并完成解析 |
+| 3. 「打印」跳转独立打印预览子页（`printKb`） | **PASS** | 自动识别打印子页并执行 Stage 2 仅导出逻辑（避免重复点击「打印」死循环），成功触发 `导出Excel` 并解析 |
+| 4. 「打印」打开 Layui 模态框内嵌同源打印 `iframe` | **PASS** | 自动捕获弹窗内新挂载的 `iframe` `load` 事件并点击内部「导出为Excel」按钮完成解析 |
+| 5. 开发期实测捕获并修复的缺陷 | **FIXED** | 首轮真内核测试捕获到 `attachObservers` 在父文档已挂观察器后 `continue` 跳过后续动态插入 `iframe` 的 `load` 监听问题，已在三段自动化脚本全部修复并通过 4/4 复测 |
+| 6. Release APK 覆盖安装与认证页回归 | **PASS** | `adb install -r app-release.apk` 覆盖安装成功，既有 Room 课表与液态玻璃首页 100% 保留；点击「同步课表」正常跳转至 `auth.ccsut.cn` 并完整渲染官方认证表单，Logcat 零崩溃（`Fatal=0`） |
+
+### 9.3 ⏳ 待真机实测项（真实学校账号全自动链路）
+
+- [ ] **⏳ 待真机验证**：使用本人学校账号在真机完成 `auth.ccsut.cn` 身份认证与滑块验证后，验证 `tls.ccsut.cn` 教务首页自动进入「我的课表」的实际 DOM 匹配情况；
+- [ ] **⏳ 待真机验证**：验证真实教务个人课表页的课程网格、学期选择器及「打印」→ Excel 导出入口自动操作与下载接管；
+- [ ] **⏳ 待真机验证**：验证已登录会话复用免重登直连同步、同课表无冲突自动更新并自动关闭 WebView、以及跨学期/存在手动修改记录时自动弹出确认预览页的真实体验；
+- [ ] **⏳ 待真机验证**：若真实线上页面结构超出预设选择器，验证自动降级至手动辅助模式（停留在课表页保留一键手动点击导出）及脱敏诊断日志记录的可用性。
